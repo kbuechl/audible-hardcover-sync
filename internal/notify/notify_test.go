@@ -139,3 +139,49 @@ func TestNotifier_Configured(t *testing.T) {
 		t.Error("Configured() should follow whether URLs are set")
 	}
 }
+
+func TestBuildFinishedMessage(t *testing.T) {
+	assassin := state.FinishedBook{Title: "Royal Assassin", Slug: "royal-assassin"}
+	emma := state.FinishedBook{Title: "Emma", Slug: "emma"}
+	tests := []struct {
+		name  string
+		books []state.FinishedBook
+		want  string
+	}{
+		{"one", []state.FinishedBook{assassin}, "You finished Royal Assassin. Rate it: https://hardcover.app/books/royal-assassin"},
+		{"several", []state.FinishedBook{assassin, emma}, "You finished 2 books. Rate them:\n" +
+			"Royal Assassin: https://hardcover.app/books/royal-assassin\nEmma: https://hardcover.app/books/emma"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := buildFinishedMessage(tt.books); got != tt.want {
+				t.Errorf("buildFinishedMessage() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// One working service is enough; a broken one must not cause repeats.
+func TestNotifier_NotifyFinished(t *testing.T) {
+	books := []state.FinishedBook{{Title: "Emma", Slug: "emma"}}
+	tests := []struct {
+		name    string
+		urls    []string
+		books   []state.FinishedBook
+		wantErr bool
+	}{
+		{"no URLs", nil, books, false},
+		{"no books", []string{"bogus://x"}, nil, false},
+		{"works", []string{"logger://"}, books, false},
+		{"broken first, working second", []string{"bogus://x", "logger://"}, books, false},
+		{"working first, broken second", []string{"logger://", "bogus://x"}, books, false},
+		{"all broken", []string{"bogus://x", "bogus://y"}, books, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := New(tt.urls, "").NotifyFinished(context.Background(), tt.books); (err != nil) != tt.wantErr {
+				t.Errorf("NotifyFinished() error = %v, wantErr %v", err, tt.wantErr)
+			}
+		})
+	}
+}

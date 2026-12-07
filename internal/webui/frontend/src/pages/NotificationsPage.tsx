@@ -22,7 +22,9 @@ export default function NotificationsPage() {
   const [rowResults, setRowResults] = useState<Record<number, Result>>({})
 
   const [prefs, setPrefs] = useState<Preferences | null>(null)
+  const [savingPrefs, setSavingPrefs] = useState(false)
   const [reviewResult, setReviewResult] = useState<Result | null>(null)
+  const [finishedResult, setFinishedResult] = useState<Result | null>(null)
 
   const reload = () => fetchNotifyTargets().then(setTargets)
 
@@ -37,14 +39,18 @@ export default function NotificationsPage() {
   }, [])
 
   // Saves the full preferences object with one field changed, so nothing else is clobbered.
-  const changeReviewNotify = async (reviewNotify: Preferences['reviewNotify']) => {
+  // Both selects are disabled meanwhile, so two quick changes can't undo each other.
+  const changePrefs = async (patch: Partial<Preferences>, setResult: (r: Result | null) => void) => {
     if (prefs === null) return
-    setReviewResult(null)
+    setSavingPrefs(true)
+    setResult(null)
     try {
-      setPrefs(await savePreferences({ ...prefs, reviewNotify }))
-      setReviewResult({ kind: 'ok', text: 'Saved.' })
+      setPrefs(await savePreferences({ ...prefs, ...patch }))
+      setResult({ kind: 'ok', text: 'Saved.' })
     } catch (err) {
-      setReviewResult({ kind: 'error', text: errorMessage(err) })
+      setResult({ kind: 'error', text: errorMessage(err) })
+    } finally {
+      setSavingPrefs(false)
     }
   }
 
@@ -95,7 +101,7 @@ export default function NotificationsPage() {
     <div className="flex flex-col gap-6">
       <Card title="Notification services" icon={<BellIcon />}>
         <p className="text-sm text-muted mb-4">
-          Get a message when books need matching by hand. Saved addresses are shown with their secrets hidden.
+          Get a message when books need matching by hand, wait for your review, or are finished and ready to rate. Saved addresses are shown with their secrets hidden.
         </p>
         {targets === null && <p className="text-sm text-muted">Loading…</p>}
         {targets?.length === 0 && (
@@ -135,8 +141,8 @@ export default function NotificationsPage() {
             aria-describedby="reviewNotify-hint"
             className={inputClass}
             value={prefs?.reviewNotify ?? ''}
-            disabled={prefs === null}
-            onChange={(e) => changeReviewNotify(e.target.value as Preferences['reviewNotify'])}
+            disabled={prefs === null || savingPrefs}
+            onChange={(e) => changePrefs({ reviewNotify: e.target.value as Preferences['reviewNotify'] }, setReviewResult)}
           >
             {prefs === null && <option value="" hidden />}
             {reviewNotifyOptions.map((o) => (
@@ -150,6 +156,30 @@ export default function NotificationsPage() {
           </span>
         </div>
         {reviewResult && <div className="mt-3"><Notice kind={reviewResult.kind}>{reviewResult.text}</Notice></div>}
+      </Card>
+
+      <Card title="Finished books" icon={<BellIcon />}>
+        <div className="flex flex-col gap-1.5">
+          <label htmlFor="finishedNotify" className="text-sm font-semibold">
+            Finished message
+          </label>
+          <select
+            id="finishedNotify"
+            aria-describedby="finishedNotify-hint"
+            className={inputClass}
+            value={prefs?.finishedNotify ?? ''}
+            disabled={prefs === null || savingPrefs}
+            onChange={(e) => changePrefs({ finishedNotify: e.target.value as Preferences['finishedNotify'] }, setFinishedResult)}
+          >
+            {prefs === null && <option value="" hidden />}
+            <option value="on">On</option>
+            <option value="off">Off</option>
+          </select>
+          <span id="finishedNotify-hint" className="text-xs text-muted">
+            Get a link to rate a book on Hardcover when you finish it. Books you already rated are left out.
+          </span>
+        </div>
+        {finishedResult && <div className="mt-3"><Notice kind={finishedResult.kind}>{finishedResult.text}</Notice></div>}
       </Card>
 
       <Card title="Add a service">

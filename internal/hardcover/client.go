@@ -489,6 +489,10 @@ type UserBook struct {
 	EditionID *int64
 	// Audiobook reports whether that edition is an audiobook.
 	Audiobook bool
+	// Rated reports whether the user has rated the book.
+	Rated bool
+	// Slug is the book's page name on hardcover.app, "" when unknown.
+	Slug string
 	// LastReadDate is the most recent finish date Hardcover has for the
 	// entry, nil when it has none.
 	LastReadDate *time.Time
@@ -525,6 +529,8 @@ func (c *Client) FetchUserBooks(ctx context.Context) (map[int64]UserBook, error)
 			BookID       int64        `json:"book_id"`
 			StatusID     int          `json:"status_id"`
 			LastReadDate *string      `json:"last_read_date"`
+			Rating       *float64     `json:"rating"`
+			Book         *bookJSON    `json:"book"`
 			EditionID    *int64       `json:"edition_id"`
 			Edition      *editionJSON `json:"edition"`
 			OpenReads    []struct {
@@ -540,6 +546,8 @@ func (c *Client) FetchUserBooks(ctx context.Context) (map[int64]UserBook, error)
 			book_id
 			status_id
 			last_read_date
+			rating
+			book { slug }
 			edition_id
 			edition { reading_format_id audio_seconds pages }
 			open_reads: user_book_reads(where: {finished_at: {_is_null: true}}) { id progress_seconds progress_pages }
@@ -582,6 +590,8 @@ func (c *Client) FetchUserBooks(ctx context.Context) (map[int64]UserBook, error)
 			Pages:           length.Pages,
 			EditionID:       ub.EditionID,
 			Audiobook:       ub.Edition.audiobook(),
+			Rated:           ub.Rating != nil && *ub.Rating > 0,
+			Slug:            ub.Book.slug(),
 			LastReadDate:    lastRead,
 			OpenReadIDs:     openIDs,
 			OpenProgress:    openProgress,

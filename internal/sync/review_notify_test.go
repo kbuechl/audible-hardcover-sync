@@ -17,7 +17,8 @@ type reviewNotifier struct {
 
 func (r *reviewNotifier) Configured() bool { return !r.unconfigured }
 
-func (r *reviewNotifier) NotifyUnmatched(context.Context, []state.BookState) error { return nil }
+func (r *reviewNotifier) NotifyFinished(context.Context, []state.FinishedBook) error { return nil }
+func (r *reviewNotifier) NotifyUnmatched(context.Context, []state.BookState) error   { return nil }
 func (r *reviewNotifier) NotifyReview(_ context.Context, count int) error {
 	if r.err != nil {
 		return r.err

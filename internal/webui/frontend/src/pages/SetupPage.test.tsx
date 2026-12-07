@@ -14,7 +14,7 @@ const base: Status = {
 describe('SetupPage', () => {
   beforeEach(() => {
     vi.restoreAllMocks()
-    vi.spyOn(api, 'fetchPreferences').mockResolvedValue({ syncInterval: '6h0m0s', matchConfidence: 'strict', publicUrl: '', syncMode: 'confirm_shared', reviewNotify: 'after_sync' })
+    vi.spyOn(api, 'fetchPreferences').mockResolvedValue({ syncInterval: '6h0m0s', matchConfidence: 'strict', publicUrl: '', syncMode: 'confirm_shared', reviewNotify: 'after_sync', finishedNotify: 'on' })
     vi.spyOn(window, 'open').mockReturnValue(null)
   })
 

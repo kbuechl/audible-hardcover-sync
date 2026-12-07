@@ -46,6 +46,7 @@ const preferences = {
   publicUrl: 'http://192.168.1.10:8080',
   syncMode: 'confirm_shared',
   reviewNotify: 'after_sync',
+  finishedNotify: 'on',
 }
 
 const reviewWaiting = [

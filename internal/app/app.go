@@ -114,6 +114,7 @@ func (a *App) Sync(ctx context.Context) (state.SyncReport, error) {
 		return report, err
 	}
 	a.notifyWaiting(ctx, deps)
+	a.notifyFinished(ctx, deps)
 	slog.Info("sync complete", "synced", result.Synced, "unchanged", result.Unchanged,
 		"unmatched", result.Unmatched, "errored", result.Errored,
 		"waiting", result.Waiting, "skipped", result.Skipped)
@@ -131,6 +132,20 @@ func (a *App) notifyWaiting(ctx context.Context, deps syncpkg.Deps) {
 	}
 	if err := syncpkg.NotifyWaiting(ctx, a.store, deps.Notifier, deps.SyncMode, prefs.ReviewNotify, time.Now()); err != nil {
 		slog.Error("notify books waiting for review", "error", err)
+	}
+}
+
+// notifyFinished sends the message about books the sync marked finished. A
+// failure is logged, never returned: the sync itself succeeded.
+func (a *App) notifyFinished(ctx context.Context, deps syncpkg.Deps) {
+	prefs, err := a.Preferences()
+	if err != nil {
+		slog.Error("read preferences for finished message", "error", err)
+		return
+	}
+	on := prefs.FinishedNotify == finishedNotifyOn
+	if err := syncpkg.NotifyFinished(ctx, a.store, deps.Notifier, on, time.Now()); err != nil {
+		slog.Error("notify finished books", "error", err)
 	}
 }
 
@@ -160,6 +175,7 @@ func (a *App) syncDeps() (syncpkg.Deps, error) {
 		Notifier:        notify.New(urls, prefs.PublicURL),
 		MatchConfidence: matchConfidences[prefs.MatchConfidence],
 		SyncMode:        prefs.SyncMode,
+		FinishedNotify:  prefs.FinishedNotify == finishedNotifyOn,
 	}, nil
 }
 

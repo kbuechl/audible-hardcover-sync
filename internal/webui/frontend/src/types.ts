@@ -44,6 +44,7 @@ export interface Preferences {
   publicUrl: string
   syncMode: 'all' | 'skip_shared' | 'confirm_shared' | 'confirm_all'
   reviewNotify: 'after_sync' | 'daily' | 'weekly' | 'off'
+  finishedNotify: 'on' | 'off'
 }
 
 export type ReviewFilter = 'waiting' | 'synced' | 'not_wanted'

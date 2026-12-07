@@ -1,10 +1,12 @@
-// Package notify sends unmatched-book alerts to external notification
-// services (Slack, Discord, email, etc.) via shoutrrr.
+// Package notify sends unmatched-book, review and finished-book messages
+// to external notification services (Slack, Discord, email, etc.) via shoutrrr.
 package notify
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 
 	"github.com/containrrr/shoutrrr"
@@ -68,6 +70,44 @@ func (n *Notifier) NotifyReview(ctx context.Context, count int) error {
 		}
 	}
 	return nil
+}
+
+// NotifyFinished sends one message asking the user to rate the books they
+// finished. Each service is tried on its own, and one accepting it counts
+// as sent (the others are logged), so a broken service can't cause the
+// message to repeat. It is a no-op without notification URLs or books.
+func (n *Notifier) NotifyFinished(ctx context.Context, books []state.FinishedBook) error {
+	if len(n.urls) == 0 || len(books) == 0 {
+		return nil
+	}
+	msg := buildFinishedMessage(books)
+	var failed []error
+	for _, u := range n.urls {
+		if err := send(u, msg); err != nil {
+			failed = append(failed, fmt.Errorf("%s: %w", Mask(u), err))
+		}
+	}
+	err := errors.Join(failed...)
+	if len(failed) == len(n.urls) {
+		return fmt.Errorf("send notification: %w", err)
+	}
+	if err != nil {
+		slog.Error("send finished message to some services", "error", err)
+	}
+	return nil
+}
+
+const bookURL = "https://hardcover.app/books/"
+
+func buildFinishedMessage(books []state.FinishedBook) string {
+	if len(books) == 1 {
+		return fmt.Sprintf("You finished %s. Rate it: %s", books[0].Title, bookURL+books[0].Slug)
+	}
+	lines := []string{fmt.Sprintf("You finished %d books. Rate them:", len(books))}
+	for _, b := range books {
+		lines = append(lines, b.Title+": "+bookURL+b.Slug)
+	}
+	return strings.Join(lines, "\n")
 }
 
 func buildReviewMessage(count int, publicURL string) string {

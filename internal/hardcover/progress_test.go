@@ -21,7 +21,7 @@ func TestClient_FetchUserBooks_LatestReadProgress(t *testing.T) {
 				"user_book_reads": []map[string]any{{"progress_seconds": 1200}}},
 			{"id": 300, "book_id": 999, "status_id": StatusCurrentlyReading,
 				"user_book_reads": []map[string]any{{"progress_seconds": nil}}},
-			{"id": 400, "book_id": 111, "status_id": StatusCurrentlyReading, "edition_id": 7,
+			{"id": 400, "book_id": 111, "status_id": StatusCurrentlyReading, "edition_id": 7, "rating": 4.5, "book": map[string]any{"slug": "emma"},
 				"edition":         map[string]any{"reading_format_id": 1, "pages": 435},
 				"open_reads":      []map[string]any{{"id": 41, "progress_pages": 90}},
 				"user_book_reads": []map[string]any{{"progress_pages": 100}}},
@@ -44,8 +44,11 @@ func TestClient_FetchUserBooks_LatestReadProgress(t *testing.T) {
 		t.Errorf("books[999].ProgressSeconds = %d, want 0 for null progress", got)
 	}
 	b := books[111]
-	if b.Pages != 435 || b.ProgressPages != 100 || b.Audiobook || b.EditionID == nil || *b.EditionID != 7 || b.OpenProgress[41].Pages != 90 {
+	if b.Pages != 435 || b.ProgressPages != 100 || b.Audiobook || b.EditionID == nil || *b.EditionID != 7 || b.OpenProgress[41].Pages != 90 || !b.Rated || b.Slug != "emma" {
 		t.Errorf("print entry = %+v", b)
+	}
+	if books[888].Rated || books[888].Slug != "" {
+		t.Errorf("entry without rating or book = %+v", books[888])
 	}
 	if !books[888].Audiobook || !books[222].Audiobook || books[999].Audiobook {
 		t.Error("Audiobook should follow audio_seconds or the audio format")
@@ -59,13 +62,14 @@ func TestClient_InsertUserBook_ReturnsID(t *testing.T) {
 		}
 		return map[string]any{"insert_user_book": map[string]any{"id": 4321, "user_book": map[string]any{
 			"user_book_reads": []any{map[string]any{"id": 55}}, "edition": map[string]any{"audio_seconds": nil, "pages": 435},
+			"book": map[string]any{"slug": "emma"},
 		}}}, nil
 	})
 	e, err := c.InsertUserBook(context.Background(), 777, StatusCurrentlyReading, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("InsertUserBook() error = %v", err)
 	}
-	if e.ID != 4321 || !slices.Equal(e.ReadIDs, []int64{55}) || e.Length != (EditionLength{Pages: 435}) {
+	if e.ID != 4321 || !slices.Equal(e.ReadIDs, []int64{55}) || e.Length != (EditionLength{Pages: 435}) || e.Slug != "emma" {
 		t.Errorf("InsertUserBook() = %+v; want 4321, [55], 435 pages", e)
 	}
 }

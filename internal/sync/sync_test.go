@@ -68,6 +68,7 @@ type fakeHardcover struct {
 	finishInPlace  bool
 	statusResponse []int64 // reads the in-place move to Read returns
 
+	slug         string                            // book slug in mutation responses
 	editions     map[int64]hardcover.EditionLength // edition id → length
 	entryEdition map[int64]int64                   // user_book id → edition a write set
 	audioEdition map[int64]int64                   // bookID → edition_id returned by FindAudioEdition
@@ -289,7 +290,7 @@ func (f *fakeHardcover) store(readID, userBookID int64, p hardcover.Progress) {
 
 // entry is a mutation's response for userBookID holding reads.
 func (f *fakeHardcover) entry(userBookID int64, reads []int64) hardcover.Entry {
-	return hardcover.Entry{ID: userBookID, ReadIDs: slices.Clone(reads), Length: f.entryLength(userBookID)}
+	return hardcover.Entry{ID: userBookID, ReadIDs: slices.Clone(reads), Length: f.entryLength(userBookID), Slug: f.slug}
 }
 
 func (f *fakeHardcover) ClearReadFinishDate(ctx context.Context, readID int64) error {
@@ -343,7 +344,17 @@ func (f *fakeHardcover) ClearFinishDate(ctx context.Context, userBookID int64) e
 }
 
 type fakeNotifier struct {
-	notified []state.BookState
+	notified    []state.BookState
+	finished    []state.FinishedBook
+	finishedErr error
+}
+
+func (f *fakeNotifier) NotifyFinished(ctx context.Context, books []state.FinishedBook) error {
+	if f.finishedErr != nil {
+		return f.finishedErr
+	}
+	f.finished = append(f.finished, books...)
+	return nil
 }
 
 func (f *fakeNotifier) NotifyUnmatched(ctx context.Context, items []state.BookState) error {

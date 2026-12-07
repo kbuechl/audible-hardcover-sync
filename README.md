@@ -38,7 +38,8 @@
   book, and marks the book Not wanted so it stays gone.
 - **Notifications** to Discord, Slack, ntfy, Telegram, email and
   [more](https://containrrr.dev/shoutrrr/) when books need you, including
-  books waiting for your review.
+  books waiting for your review, and when you finish one, with a link to
+  rate it.
 - **Set up entirely in the browser.** Connect Audible and Hardcover,
   pick a schedule and add notifications without touching a config file.
 
@@ -280,6 +281,13 @@ Under **Notifications → Books waiting for review**, pick how often to hear
 about waiting books: after each sync (default), once a day, once a week or
 Off. Each book is mentioned once, and a message always covers all new
 waiting books at once.
+
+## Finished books
+
+When a sync marks a book finished on Hardcover, you get a message with a
+link to rate it there. Books finished more than 7 days ago and books that
+already have a rating are left out. Turn it off under **Notifications →
+Finished books**.
 
 ## Sync behavior
 

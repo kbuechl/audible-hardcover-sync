@@ -48,6 +48,9 @@ type Notifier interface {
 	Configured() bool
 	// NotifyReview says count books are waiting for the user's review.
 	NotifyReview(ctx context.Context, count int) error
+	// NotifyFinished asks the user to rate books they finished. It fails
+	// only when no service accepted the message.
+	NotifyFinished(ctx context.Context, books []state.FinishedBook) error
 }
 
 // Deps bundles Run's dependencies so they can be swapped for fakes in tests.
@@ -68,6 +71,9 @@ type Deps struct {
 	// SyncMode decides which undecided books sync (ModeAll and friends);
 	// empty behaves as ModeAll.
 	SyncMode string
+	// FinishedNotify queues a message for each book the sync marks finished
+	// on Hardcover; NotifyFinished sends it.
+	FinishedNotify bool
 }
 
 // Result summarizes the outcome of a sync pass.
@@ -92,6 +98,12 @@ type Result struct {
 // or Hardcover's daily request quota running out, returns a non-nil error.
 func Run(ctx context.Context, d Deps) (Result, error) {
 	var result Result
+
+	if !finishedOn(d) {
+		if err := clearFinished(d.Store); err != nil {
+			slog.Error("clear finished messages", "error", err)
+		}
+	}
 
 	items, err := d.Audible.FetchLibrary(ctx)
 	if err != nil {
@@ -194,6 +206,12 @@ func Run(ctx context.Context, d Deps) (Result, error) {
 			markSynced(d, item, rb)
 			if syncExisting(ctx, d, item, status, existing, prior, bookID) {
 				result.Synced++
+				// The only write for a book finished on Audible is the
+				// finish itself. Only a promotion sends Audible's rating.
+				if status == state.StatusFinished {
+					ratingSent := existing.StatusID == hardcover.StatusWantToRead && item.Rating != nil
+					queueFinished(d, item, prior, existing.Rated || ratingSent, existing.Slug)
+				}
 			} else {
 				result.Unchanged++
 			}
@@ -221,6 +239,9 @@ func Run(ctx context.Context, d Deps) (Result, error) {
 
 		slog.Info("added book to hardcover", "title", item.Title, "book_id", bookID, "status", status)
 		markSynced(d, item, rb)
+		if status == state.StatusFinished {
+			queueFinished(d, item, prior, item.Rating != nil, entry.Slug)
+		}
 
 		// Audible can mark a book finished without a date (e.g. "mark as
 		// finished" partway through). Hardcover would fill in today, so the

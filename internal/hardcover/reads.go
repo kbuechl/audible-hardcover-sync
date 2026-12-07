@@ -88,13 +88,15 @@ type Entry struct {
 	ID      int64
 	ReadIDs []int64 // nil when the mutation returned no user_book
 	Length  EditionLength
+	Slug    string // the book's page name on hardcover.app
 }
 
 // entryFields selects what entryJSON decodes.
-const entryFields = `edition { audio_seconds pages } user_book_reads { id }`
+const entryFields = `book { slug } edition { audio_seconds pages } user_book_reads { id }`
 
 // entryJSON is the user_book a mutation returns.
 type entryJSON struct {
+	Book    *bookJSON    `json:"book"`
 	Edition *editionJSON `json:"edition"`
 	Reads   []struct {
 		ID int64 `json:"id"`
@@ -111,7 +113,19 @@ func (u *entryJSON) entry(id int64) Entry {
 	for i, r := range u.Reads {
 		ids[i] = r.ID
 	}
-	return Entry{ID: id, ReadIDs: ids, Length: u.Edition.length()}
+	return Entry{ID: id, ReadIDs: ids, Length: u.Edition.length(), Slug: u.Book.slug()}
+}
+
+// bookJSON is a book as Hardcover returns it.
+type bookJSON struct {
+	Slug *string `json:"slug"`
+}
+
+func (b *bookJSON) slug() string {
+	if b == nil || b.Slug == nil {
+		return ""
+	}
+	return *b.Slug
 }
 
 // UpdateUserBookStatus changes an existing library entry's status, and

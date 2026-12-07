@@ -24,11 +24,16 @@ func Validate(rawURL string) error {
 
 // SendTest sends a test message to rawURL and returns the service's error.
 func SendTest(rawURL string) error {
+	return send(rawURL, testMessage)
+}
+
+// send delivers msg to one service and returns the service's error.
+func send(rawURL, msg string) error {
 	sender, err := shoutrrr.CreateSender(rawURL)
 	if err != nil {
 		return fmt.Errorf("not a valid notification URL: %w", err)
 	}
-	for _, sendErr := range sender.Send(testMessage, nil) {
+	for _, sendErr := range sender.Send(msg, nil) {
 		if sendErr != nil {
 			return sendErr
 		}
