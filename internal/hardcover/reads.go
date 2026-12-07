@@ -10,13 +10,13 @@ import (
 const dateLayout = "2006-01-02"
 
 // StartRead opens a new read on a user_book for a re-listen, starting on
-// startedAt with progressSeconds of progress, and returns its id.
+// startedAt at progress p, and returns its id.
 //
 // insert_user_book_read always creates a new row, so a lost response would
 // otherwise produce a duplicate read on the next sync. Before inserting,
 // StartRead adopts any open read (no finish date) that started on or after
 // startedAt's date.
-func (c *Client) StartRead(ctx context.Context, userBookID int64, startedAt time.Time, progressSeconds int) (int64, error) {
+func (c *Client) StartRead(ctx context.Context, userBookID int64, startedAt time.Time, p Progress) (int64, error) {
 	day := startedAt.Format(dateLayout)
 
 	var found struct {
@@ -35,13 +35,19 @@ func (c *Client) StartRead(ctx context.Context, userBookID int64, startedAt time
 		return found.Reads[0].ID, nil
 	}
 
+	return c.insertRead(ctx, userBookID, map[string]any{"started_at": day, p.field(): p.Amount})
+}
+
+// insertRead adds a read to a user_book and returns its id. Like every read
+// mutation, it reports failures in its own "error" field with an HTTP 200,
+// so that field is checked as well as GraphQL errors.
+func (c *Client) insertRead(ctx context.Context, userBookID int64, read map[string]any) (int64, error) {
 	var out struct {
 		Result mutationResult `json:"insert_user_book_read"`
 	}
-	m := `mutation StartRead($userBookID: Int!, $read: DatesReadInput!) {
+	m := `mutation InsertUserBookRead($userBookID: Int!, $read: DatesReadInput!) {
 		insert_user_book_read(user_book_id: $userBookID, user_book_read: $read) { id error }
 	}`
-	read := map[string]any{"started_at": day, "progress_seconds": progressSeconds}
 	if err := c.do(ctx, m, map[string]any{"userBookID": userBookID, "read": read}, &out); err != nil {
 		return 0, fmt.Errorf("insert user_book_read: %w", err)
 	}
@@ -51,10 +57,10 @@ func (c *Client) StartRead(ctx context.Context, userBookID int64, startedAt time
 	return out.Result.ID, nil
 }
 
-// UpdateReadProgress sets progress_seconds on one read. Other fields of the
+// UpdateReadProgress sets the progress of one read. Other fields of the
 // read are left as they are.
-func (c *Client) UpdateReadProgress(ctx context.Context, readID int64, progressSeconds int) error {
-	return c.updateRead(ctx, readID, map[string]any{"progress_seconds": progressSeconds})
+func (c *Client) UpdateReadProgress(ctx context.Context, readID int64, p Progress) error {
+	return c.updateRead(ctx, readID, map[string]any{p.field(): p.Amount})
 }
 
 // FinishRead sets a read's finish date. Hardcover then fills its progress
@@ -76,32 +82,45 @@ func (c *Client) updateRead(ctx context.Context, readID int64, object map[string
 	return out.Result.err("update user_book_read")
 }
 
-// userBookReads is the user_book a mutation returns, with its read ids.
-type userBookReads struct {
-	Reads []struct {
+// Entry is a library entry as a mutation's response describes it, which is
+// current even where a listing right after still lags.
+type Entry struct {
+	ID      int64
+	ReadIDs []int64 // nil when the mutation returned no user_book
+	Length  EditionLength
+}
+
+// entryFields selects what entryJSON decodes.
+const entryFields = `edition { audio_seconds pages } user_book_reads { id }`
+
+// entryJSON is the user_book a mutation returns.
+type entryJSON struct {
+	Edition *editionJSON `json:"edition"`
+	Reads   []struct {
 		ID int64 `json:"id"`
 	} `json:"user_book_reads"`
 }
 
-// ids lists the read ids; nil when the mutation returned no user_book.
-func (u *userBookReads) ids() []int64 {
+// entry converts u, the response for user_book id; only the id is known
+// when the mutation returned no user_book.
+func (u *entryJSON) entry(id int64) Entry {
 	if u == nil {
-		return nil
+		return Entry{ID: id}
 	}
 	ids := make([]int64, len(u.Reads))
 	for i, r := range u.Reads {
 		ids[i] = r.ID
 	}
-	return ids
+	return Entry{ID: id, ReadIDs: ids, Length: u.Edition.length()}
 }
 
 // UpdateUserBookStatus changes an existing library entry's status, and
-// optionally its rating and finish date (user_date). Like the read
+// optionally its rating, finish date (user_date) and edition. Like the read
 // mutations, update_user_book reports failures in its own "error" field.
-// It returns the entry's read ids from the response, which (checked live
-// on 2026-11-08) already holds the read Hardcover adds when a book moves
-// to Read or Currently Reading.
-func (c *Client) UpdateUserBookStatus(ctx context.Context, userBookID int64, statusID int, rating *int, userDate *time.Time) ([]int64, error) {
+// It returns the entry from the response, which (checked live on
+// 2026-11-08 and 2026-12-07) already holds the read Hardcover adds when a
+// book moves to Read or Currently Reading, and the new edition's length.
+func (c *Client) UpdateUserBookStatus(ctx context.Context, userBookID int64, statusID int, rating *int, userDate *time.Time, editionID *int64) (Entry, error) {
 	object := map[string]any{"status_id": statusID}
 	if rating != nil {
 		object["rating"] = *rating
@@ -109,33 +128,36 @@ func (c *Client) UpdateUserBookStatus(ctx context.Context, userBookID int64, sta
 	if userDate != nil {
 		object["user_date"] = userDate.Format(dateLayout)
 	}
+	if editionID != nil {
+		object["edition_id"] = *editionID
+	}
 	var out struct {
 		Result struct {
 			mutationResult
-			UserBook *userBookReads `json:"user_book"`
+			UserBook *entryJSON `json:"user_book"`
 		} `json:"update_user_book"`
 	}
 	m := `mutation UpdateUserBookStatus($id: Int!, $object: UserBookUpdateInput!) {
-		update_user_book(id: $id, object: $object) { id error user_book { user_book_reads { id } } }
+		update_user_book(id: $id, object: $object) { id error user_book { ` + entryFields + ` } }
 	}`
 	if err := c.do(ctx, m, map[string]any{"id": userBookID, "object": object}, &out); err != nil {
-		return nil, fmt.Errorf("update user_book: %w", err)
+		return Entry{}, fmt.Errorf("update user_book: %w", err)
 	}
 	if err := out.Result.err("update user_book"); err != nil {
-		return nil, err
+		return Entry{}, err
 	}
-	return out.Result.UserBook.ids(), nil
+	return out.Result.UserBook.entry(userBookID), nil
 }
 
 // ClearFinishDate removes the finish date from a user_book's newest read.
 // Hardcover fills in today's date when a book is added as Read without
 // one, which is wrong for a book whose finish date is unknown.
 func (c *Client) ClearFinishDate(ctx context.Context, userBookID int64) error {
-	readID, _, err := c.latestRead(ctx, userBookID)
-	if err != nil || readID == 0 {
+	latest, err := c.latestRead(ctx, userBookID)
+	if err != nil || latest.id == 0 {
 		return err
 	}
-	return c.updateRead(ctx, readID, map[string]any{"finished_at": nil})
+	return c.updateRead(ctx, latest.id, map[string]any{"finished_at": nil})
 }
 
 // ClearReadFinishDate removes the finish date from one read. Callers that
@@ -171,10 +193,11 @@ type UserBookDetails struct {
 	Rating    *float64
 	HasReview bool
 	HasNotes  bool
+	EditionID *int64
 	ReadIDs   []int64
 }
 
-// UserBookDetails returns the rating, review and notes flags and read ids
+// UserBookDetails returns the rating, review, notes, edition and read ids
 // of one library entry, or nil when the entry no longer exists.
 func (c *Client) UserBookDetails(ctx context.Context, userBookID int64) (*UserBookDetails, error) {
 	var out struct {
@@ -182,13 +205,14 @@ func (c *Client) UserBookDetails(ctx context.Context, userBookID int64) (*UserBo
 			Rating       *float64 `json:"rating"`
 			HasReview    bool     `json:"has_review"`
 			PrivateNotes *string  `json:"private_notes"`
+			EditionID    *int64   `json:"edition_id"`
 			Reads        []struct {
 				ID int64 `json:"id"`
 			} `json:"user_book_reads"`
 		} `json:"user_books"`
 	}
 	q := `query UserBookDetails($id: Int!) {
-		user_books(where: {id: {_eq: $id}}) { rating has_review private_notes user_book_reads { id } }
+		user_books(where: {id: {_eq: $id}}) { rating has_review private_notes edition_id user_book_reads { id } }
 	}`
 	if err := c.do(ctx, q, map[string]any{"id": userBookID}, &out); err != nil {
 		return nil, fmt.Errorf("fetch user_book details: %w", err)
@@ -201,6 +225,7 @@ func (c *Client) UserBookDetails(ctx context.Context, userBookID int64) (*UserBo
 		Rating:    b.Rating,
 		HasReview: b.HasReview,
 		HasNotes:  b.PrivateNotes != nil && *b.PrivateNotes != "",
+		EditionID: b.EditionID,
 		ReadIDs:   make([]int64, len(b.Reads)),
 	}
 	for i, r := range b.Reads {

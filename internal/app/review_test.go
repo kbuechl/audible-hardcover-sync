@@ -185,8 +185,12 @@ func (f *fakeRemover) DeleteUserBook(_ context.Context, id int64) error {
 func (f *fakeRemover) DeleteRead(_ context.Context, id int64) error {
 	return f.step("delete read " + itoa(id))
 }
-func (f *fakeRemover) UpdateUserBookStatus(_ context.Context, id int64, statusID int, _ *int, _ *time.Time) ([]int64, error) {
-	return nil, f.step("status " + itoa(id) + " " + itoa(int64(statusID)))
+func (f *fakeRemover) UpdateUserBookStatus(_ context.Context, id int64, statusID int, _ *int, _ *time.Time, editionID *int64) (hardcover.Entry, error) {
+	call := "status " + itoa(id) + " " + itoa(int64(statusID))
+	if editionID != nil {
+		call += " edition " + itoa(*editionID)
+	}
+	return hardcover.Entry{}, f.step(call)
 }
 
 func (f *fakeRemover) ClearReadFinishDate(_ context.Context, id int64) error {
@@ -287,6 +291,18 @@ func TestRemove(t *testing.T) {
 			[]state.SyncAction{{Kind: state.ActionPromoted, UserBookID: 200, PrevStatusID: hardcover.StatusCurrentlyReading, ReadID: 5}},
 			&hardcover.UserBookDetails{ReadIDs: []int64{}}, "",
 			[]string{"status 200 2"}, false},
+		{"switched edition is put back",
+			[]state.SyncAction{{Kind: state.ActionPromoted, UserBookID: 200, PrevStatusID: hardcover.StatusWantToRead, PrevEditionID: 7, SetEditionID: 42}},
+			&hardcover.UserBookDetails{EditionID: ptrInt64(42)}, "",
+			[]string{"status 200 1 edition 7"}, false},
+		{"switched edition, none before: audiobook stays",
+			[]state.SyncAction{{Kind: state.ActionPromoted, UserBookID: 200, PrevStatusID: hardcover.StatusWantToRead, SetEditionID: 42}},
+			&hardcover.UserBookDetails{EditionID: ptrInt64(42)}, "",
+			[]string{"status 200 1"}, false},
+		{"user picked another edition since: kept",
+			[]state.SyncAction{{Kind: state.ActionPromoted, UserBookID: 200, PrevStatusID: hardcover.StatusWantToRead, PrevEditionID: 7, SetEditionID: 42}},
+			&hardcover.UserBookDetails{EditionID: ptrInt64(50)}, "",
+			[]string{"status 200 1"}, false},
 		{"promoted entry already gone: success",
 			[]state.SyncAction{{Kind: state.ActionPromoted, UserBookID: 200, PrevStatusID: hardcover.StatusWantToRead, CreatedReadIDs: []int64{11}}},
 			nil, "",
@@ -340,6 +356,8 @@ func TestRemove_NoActions(t *testing.T) {
 }
 
 func ptrFloat(f float64) *float64 { return &f }
+
+func ptrInt64(n int64) *int64 { return &n }
 
 // Remove forgets the sync state, so turning the book back to Sync adds it
 // to Hardcover again instead of taking the unchanged shortcut.

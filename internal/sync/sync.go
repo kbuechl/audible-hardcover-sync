@@ -25,16 +25,17 @@ type AudibleClient interface {
 type HardcoverClient interface {
 	FindBookByISBN(ctx context.Context, isbn, asin string) (hardcover.BookMatch, bool, error)
 	FindDefaultEdition(ctx context.Context, bookID int64) (*int64, error)
+	FindAudioEdition(ctx context.Context, bookID int64) (*int64, error)
 	SearchBooks(ctx context.Context, query string, perPage int) ([]hardcover.SearchResult, error)
 	FetchUserBooks(ctx context.Context) (map[int64]hardcover.UserBook, error)
-	InsertUserBook(ctx context.Context, bookID int64, statusID int, rating *int, userDate *time.Time, editionID *int64) (int64, []int64, error)
-	SetReadProgress(ctx context.Context, userBookID int64, percent float64, fallbackSeconds int) error
-	StartRead(ctx context.Context, userBookID int64, startedAt time.Time, progressSeconds int) (int64, error)
-	UpdateReadProgress(ctx context.Context, readID int64, progressSeconds int) error
+	InsertUserBook(ctx context.Context, bookID int64, statusID int, rating *int, userDate *time.Time, editionID *int64) (hardcover.Entry, error)
+	SetReadProgress(ctx context.Context, userBookID int64, percent float64, runtimeSeconds int) (written bool, err error)
+	StartRead(ctx context.Context, userBookID int64, startedAt time.Time, p hardcover.Progress) (int64, error)
+	UpdateReadProgress(ctx context.Context, readID int64, p hardcover.Progress) error
 	FinishRead(ctx context.Context, readID int64, finishedAt time.Time) error
 	ClearFinishDate(ctx context.Context, userBookID int64) error
 	ClearReadFinishDate(ctx context.Context, readID int64) error
-	UpdateUserBookStatus(ctx context.Context, userBookID int64, statusID int, rating *int, userDate *time.Time) ([]int64, error)
+	UpdateUserBookStatus(ctx context.Context, userBookID int64, statusID int, rating *int, userDate *time.Time, editionID *int64) (hardcover.Entry, error)
 	ReadIDs(ctx context.Context, userBookID int64) ([]int64, error)
 }
 
@@ -208,7 +209,7 @@ func Run(ctx context.Context, d Deps) (Result, error) {
 		}
 
 		// New book — insert it with status, edition, date, and rating.
-		userBookID, created, err := d.Hardcover.InsertUserBook(ctx, bookID, statusID, item.Rating, userDate, resolved.EditionID)
+		entry, err := d.Hardcover.InsertUserBook(ctx, bookID, statusID, item.Rating, userDate, resolved.EditionID)
 		if err != nil {
 			slog.Error("insert hardcover user_book", "asin", item.ASIN, "book_id", bookID, "error", err)
 			result.Errored++
@@ -225,7 +226,7 @@ func Run(ctx context.Context, d Deps) (Result, error) {
 		// finished" partway through). Hardcover would fill in today, so the
 		// date is cleared instead. A failure here is only logged.
 		if status == state.StatusFinished && userDate == nil {
-			if err := d.Hardcover.ClearFinishDate(ctx, userBookID); err != nil {
+			if err := d.Hardcover.ClearFinishDate(ctx, entry.ID); err != nil {
 				slog.Error("clear hardcover finish date", "asin", item.ASIN, "book_id", bookID, "error", err)
 			}
 		}
@@ -234,11 +235,9 @@ func Run(ctx context.Context, d Deps) (Result, error) {
 		// only logged. Recording 0% makes the next sync retry the push.
 		recordedPercent := item.PercentComplete
 		if status == state.StatusInProgress {
-			if secs := progressSeconds(item); secs > 0 {
-				if err := d.Hardcover.SetReadProgress(ctx, userBookID, item.PercentComplete, secs); err != nil {
-					slog.Error("set hardcover progress", "asin", item.ASIN, "book_id", bookID, "error", err)
-					recordedPercent = 0
-				}
+			if err := setInsertedProgress(ctx, d, item, entry); err != nil {
+				slog.Error("set hardcover progress", "asin", item.ASIN, "book_id", bookID, "error", err)
+				recordedPercent = 0
 			}
 		}
 
@@ -246,8 +245,8 @@ func Run(ctx context.Context, d Deps) (Result, error) {
 		// SetReadProgress adds later is not claimed: Remove deletes the
 		// whole entry anyway, so at worst its preview over-counts.
 		recordAction(d, state.SyncAction{
-			ASIN: item.ASIN, Kind: state.ActionInserted, UserBookID: userBookID,
-			Rating: item.Rating, CreatedReadIDs: created,
+			ASIN: item.ASIN, Kind: state.ActionInserted, UserBookID: entry.ID,
+			Rating: item.Rating, CreatedReadIDs: entry.ReadIDs,
 		})
 
 		if err := d.Store.Upsert(state.BookState{
@@ -351,35 +350,4 @@ func resolveByFuzzyMatch(ctx context.Context, d Deps, item audible.LibraryItem) 
 	// Try to find the audiobook edition for this fuzzy-matched book.
 	editionID, _ := d.Hardcover.FindDefaultEdition(ctx, bookID)
 	return hardcover.BookMatch{BookID: bookID, EditionID: editionID}, nil
-}
-
-// progressSeconds converts Audible's percent complete into seconds using
-// Audible's runtime. It is the fallback when Hardcover's edition has no
-// length. 0 when the runtime is unknown.
-func progressSeconds(item audible.LibraryItem) int {
-	return hardcover.ProgressSecondsFor(item.PercentComplete, item.RuntimeSeconds)
-}
-
-// progressedSince reports whether an in-progress book has moved forward on
-// Audible since the last recorded sync, so its progress should be pushed.
-func progressedSince(item audible.LibraryItem, status state.Status, prior *state.BookState) bool {
-	return status == state.StatusInProgress && item.PercentComplete > prior.PercentComplete
-}
-
-// pushExistingProgress moves progress forward on a book that is already
-// Currently Reading on Hardcover. It never lowers progress and never
-// touches a book in any other status. It reports whether Hardcover was
-// updated, and whether the update failed (so the caller can retry it).
-func pushExistingProgress(ctx context.Context, d Deps, item audible.LibraryItem, status state.Status, existing hardcover.UserBook, bookID int64) (synced, failed bool) {
-	if status != state.StatusInProgress || existing.StatusID != hardcover.StatusCurrentlyReading {
-		return false, false
-	}
-	if hardcoverSeconds(item, existing) <= existing.ProgressSeconds {
-		return false, false
-	}
-	if err := d.Hardcover.SetReadProgress(ctx, existing.ID, item.PercentComplete, progressSeconds(item)); err != nil {
-		slog.Error("set hardcover progress", "asin", item.ASIN, "book_id", bookID, "error", err)
-		return false, true
-	}
-	return true, false
 }

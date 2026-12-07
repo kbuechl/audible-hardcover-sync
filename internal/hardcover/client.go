@@ -24,6 +24,9 @@ const (
 	StatusDidNotFinish     = 5
 )
 
+// readingFormatAudio is the reading_format_id of audiobook editions.
+const readingFormatAudio = 2
+
 const defaultEndpoint = "https://api.hardcover.app/v1/graphql"
 
 // ErrSearchUnavailable means Hardcover's search answered with null results,
@@ -330,6 +333,27 @@ func (c *Client) FindDefaultEdition(ctx context.Context, bookID int64) (*int64, 
 	return pickEditionID(out.Books[0].DefaultAudioEditionID, out.Books[0].DefaultEbookEditionID, out.Books[0].DefaultPhysicalEditionID), nil
 }
 
+// FindAudioEdition returns the book's default audiobook edition, nil when
+// it has none. Unlike FindDefaultEdition it never falls back to another
+// format.
+func (c *Client) FindAudioEdition(ctx context.Context, bookID int64) (*int64, error) {
+	var out struct {
+		Books []struct {
+			DefaultAudioEditionID *int64 `json:"default_audio_edition_id"`
+		} `json:"books"`
+	}
+	query := `query FindAudioEdition($bookID: Int!) {
+		books(where: {id: {_eq: $bookID}}, limit: 1) { default_audio_edition_id }
+	}`
+	if err := c.do(ctx, query, map[string]any{"bookID": bookID}, &out); err != nil {
+		return nil, fmt.Errorf("find audio edition: %w", err)
+	}
+	if len(out.Books) == 0 {
+		return nil, nil
+	}
+	return out.Books[0].DefaultAudioEditionID, nil
+}
+
 // pickEditionID selects the best edition_id from Hardcover's curated
 // defaults: audio first (this is an audiobook sync), then ebook, then
 // physical. Returns nil if none are set.
@@ -454,14 +478,34 @@ type UserBook struct {
 	// ProgressSeconds is the listening progress on the most recent read
 	// record, 0 when there is none or it is unset.
 	ProgressSeconds int
+	// ProgressPages is the same for a print edition, which stores pages.
+	ProgressPages int
 	// AudioSeconds is the length of the entry's edition on Hardcover, which
 	// Hardcover divides progress by to show a percent. 0 when unknown.
 	AudioSeconds int
+	// Pages is the length of the entry's edition in pages. 0 when unknown.
+	Pages int
+	// EditionID is the entry's edition, nil when it has none.
+	EditionID *int64
+	// Audiobook reports whether that edition is an audiobook.
+	Audiobook bool
 	// LastReadDate is the most recent finish date Hardcover has for the
 	// entry, nil when it has none.
 	LastReadDate *time.Time
 	// OpenReadIDs lists the entry's reads that have no finish date.
 	OpenReadIDs []int64
+	// OpenProgress is the progress stored on each open read, by read id.
+	OpenProgress map[int64]ReadProgress
+}
+
+// Length is the length of the entry's edition.
+func (u UserBook) Length() EditionLength {
+	return EditionLength{AudioSeconds: u.AudioSeconds, Pages: u.Pages}
+}
+
+// Progress is the progress stored on the entry's most recent read.
+func (u UserBook) Progress() ReadProgress {
+	return ReadProgress{Seconds: u.ProgressSeconds, Pages: u.ProgressPages}
 }
 
 // FetchUserBooks fetches all of the authenticated user's user_books rows
@@ -477,19 +521,17 @@ func (c *Client) FetchUserBooks(ctx context.Context) (map[int64]UserBook, error)
 
 	var out struct {
 		UserBooks []struct {
-			ID           int64   `json:"id"`
-			BookID       int64   `json:"book_id"`
-			StatusID     int     `json:"status_id"`
-			LastReadDate *string `json:"last_read_date"`
-			Edition      *struct {
-				AudioSeconds *int `json:"audio_seconds"`
-			} `json:"edition"`
-			OpenReads []struct {
+			ID           int64        `json:"id"`
+			BookID       int64        `json:"book_id"`
+			StatusID     int          `json:"status_id"`
+			LastReadDate *string      `json:"last_read_date"`
+			EditionID    *int64       `json:"edition_id"`
+			Edition      *editionJSON `json:"edition"`
+			OpenReads    []struct {
 				ID int64 `json:"id"`
+				readProgressJSON
 			} `json:"open_reads"`
-			UserBookReads []struct {
-				ProgressSeconds *int `json:"progress_seconds"`
-			} `json:"user_book_reads"`
+			UserBookReads []readProgressJSON `json:"user_book_reads"`
 		} `json:"user_books"`
 	}
 	gqlQuery := `query FetchUserBooks($userID: Int!) {
@@ -498,10 +540,12 @@ func (c *Client) FetchUserBooks(ctx context.Context) (map[int64]UserBook, error)
 			book_id
 			status_id
 			last_read_date
-			edition { audio_seconds }
-			open_reads: user_book_reads(where: {finished_at: {_is_null: true}}) { id }
+			edition_id
+			edition { reading_format_id audio_seconds pages }
+			open_reads: user_book_reads(where: {finished_at: {_is_null: true}}) { id progress_seconds progress_pages }
 			user_book_reads(order_by: {id: desc}, limit: 1) {
 				progress_seconds
+				progress_pages
 			}
 		}
 	}`
@@ -511,14 +555,11 @@ func (c *Client) FetchUserBooks(ctx context.Context) (map[int64]UserBook, error)
 
 	books := make(map[int64]UserBook, len(out.UserBooks))
 	for _, ub := range out.UserBooks {
-		var progress int
-		if len(ub.UserBookReads) > 0 && ub.UserBookReads[0].ProgressSeconds != nil {
-			progress = *ub.UserBookReads[0].ProgressSeconds
+		var progress ReadProgress
+		if len(ub.UserBookReads) > 0 {
+			progress = ub.UserBookReads[0].progress()
 		}
-		var audio int
-		if ub.Edition != nil && ub.Edition.AudioSeconds != nil {
-			audio = *ub.Edition.AudioSeconds
-		}
+		length := ub.Edition.length()
 		var lastRead *time.Time
 		if ub.LastReadDate != nil {
 			if t, err := time.Parse(dateLayout, *ub.LastReadDate); err == nil {
@@ -526,17 +567,24 @@ func (c *Client) FetchUserBooks(ctx context.Context) (map[int64]UserBook, error)
 			}
 		}
 		openIDs := make([]int64, 0, len(ub.OpenReads))
+		openProgress := make(map[int64]ReadProgress, len(ub.OpenReads))
 		for _, r := range ub.OpenReads {
 			openIDs = append(openIDs, r.ID)
+			openProgress[r.ID] = r.progress()
 		}
 		books[ub.BookID] = UserBook{
 			ID:              ub.ID,
 			BookID:          ub.BookID,
 			StatusID:        ub.StatusID,
-			ProgressSeconds: progress,
-			AudioSeconds:    audio,
+			ProgressSeconds: progress.Seconds,
+			ProgressPages:   progress.Pages,
+			AudioSeconds:    length.AudioSeconds,
+			Pages:           length.Pages,
+			EditionID:       ub.EditionID,
+			Audiobook:       ub.Edition.audiobook(),
 			LastReadDate:    lastRead,
 			OpenReadIDs:     openIDs,
+			OpenProgress:    openProgress,
 		}
 	}
 	return books, nil
@@ -552,15 +600,15 @@ func (c *Client) FetchUserBooks(ctx context.Context) (map[int64]UserBook, error)
 // It maps to Hardcover's user_date field (the "end date" shown in the
 // reading log). Only set for finished books.
 //
-// It also returns the entry's read ids from the mutation's response,
-// which holds the read Hardcover adds for a Read or Currently Reading
-// book; a listing right after the insert can still miss it.
+// The returned Entry comes from the mutation's response, which holds the
+// read Hardcover adds for a Read or Currently Reading book; a listing right
+// after the insert can still miss it.
 //
 // The mutation shape (argument types) was confirmed via live GraphQL
 // introspection against Hardcover's real API on 2026-08-01.
-func (c *Client) InsertUserBook(ctx context.Context, bookID int64, statusID int, rating *int, userDate *time.Time, editionID *int64) (int64, []int64, error) {
+func (c *Client) InsertUserBook(ctx context.Context, bookID int64, statusID int, rating *int, userDate *time.Time, editionID *int64) (Entry, error) {
 	insertQuery := `mutation InsertUserBook($object: UserBookCreateInput!) {
-		insert_user_book(object: $object) { id user_book { user_book_reads { id } } }
+		insert_user_book(object: $object) { id user_book { ` + entryFields + ` } }
 	}`
 	object := map[string]any{"book_id": bookID, "status_id": statusID}
 	if rating != nil {
@@ -574,12 +622,12 @@ func (c *Client) InsertUserBook(ctx context.Context, bookID int64, statusID int,
 	}
 	var out struct {
 		InsertUserBook struct {
-			ID       int64          `json:"id"`
-			UserBook *userBookReads `json:"user_book"`
+			ID       int64      `json:"id"`
+			UserBook *entryJSON `json:"user_book"`
 		} `json:"insert_user_book"`
 	}
 	if err := c.do(ctx, insertQuery, map[string]any{"object": object}, &out); err != nil {
-		return 0, nil, fmt.Errorf("insert user_book: %w", err)
+		return Entry{}, fmt.Errorf("insert user_book: %w", err)
 	}
-	return out.InsertUserBook.ID, out.InsertUserBook.UserBook.ids(), nil
+	return out.InsertUserBook.UserBook.entry(out.InsertUserBook.ID), nil
 }

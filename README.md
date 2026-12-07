@@ -267,8 +267,8 @@ wanted**, with title search and select-all for bulk choices.
 - **Remove from Hardcover** undoes what the sync did for a book, for
   books synced from this version on. A book the sync added is deleted from
   Hardcover, along with its reads. A book the sync moved up from Want to
-  Read goes back to Want to Read, and only the reads the sync added are
-  deleted; the rating the sync set stays. A re-listen read the sync
+  Read goes back to Want to Read and the edition it had, and only the reads
+  the sync added are deleted; the rating the sync set stays. A re-listen read the sync
   started is deleted too. Afterwards the book is Not wanted, so the next
   sync doesn't add it again; set it back to Sync to re-add it. If your own rating, review, notes or reads would go too, the
   confirmation says so before anything is deleted. Anything you added on
@@ -301,8 +301,13 @@ waiting books at once.
     its rating is left as it is.
   - Want to Read is moved up once you start listening: to Currently
     Reading (with progress) while you listen, or to Read (with your Audible
-    finish date and rating) if Audible says you finished it. Custom lists
-    the book is on are left as they are.
+    finish date and rating) if Audible says you finished it. If the entry
+    has no reads yet and isn't set to an audiobook edition, it is switched
+    to the book's audiobook edition on Hardcover, when there is one. Custom
+    lists the book is on are left as they are.
+  - Books that are Currently Reading, Read or Did Not Finish keep their
+    edition. On a print or ebook edition, progress is set in pages: 50% of
+    a 400-page book is page 200.
   - Re-listens add a new read. When a book is Read on Hardcover and you
     start it again on Audible (back at 10% or less), or start the audiobook
     of a book you read elsewhere, the sync adds a new read to the entry,
@@ -317,7 +322,8 @@ waiting books at once.
   - The finish date from Audible's listening history (finished books only).
   - Your Audible star rating (if you've rated the book on Audible).
   - Listening progress (in-progress books), from Audible's percent complete
-    and the audiobook's runtime.
+    and the length of the Hardcover edition (its running time, else its
+    pages), or Audible's runtime when Hardcover has neither.
 - **Rate limiting.** Throttled requests (HTTP 429) are retried with
   exponential backoff for read operations (searches, lookups), but
   mutations (inserts/updates) are NOT retried to prevent duplicate

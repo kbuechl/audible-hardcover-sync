@@ -38,7 +38,7 @@ func TestClient_StartRead(t *testing.T) {
 				}
 				return map[string]any{"user_book_reads": tt.openReads}, nil
 			})
-			id, err := c.StartRead(context.Background(), 200, started, 720)
+			id, err := c.StartRead(context.Background(), 200, started, Progress{Amount: 720})
 			if err != nil {
 				t.Fatalf("StartRead() error = %v", err)
 			}
@@ -119,7 +119,7 @@ func TestClient_UpdateUserBookStatus(t *testing.T) {
 		return map[string]any{"update_user_book": map[string]any{"id": 200, "error": "not yours"}}, nil
 	})
 	finished := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
-	_, err := c.UpdateUserBookStatus(context.Background(), 200, StatusRead, &rating, &finished)
+	_, err := c.UpdateUserBookStatus(context.Background(), 200, StatusRead, &rating, &finished, nil)
 	if err == nil || !strings.Contains(err.Error(), "not yours") {
 		t.Errorf("UpdateUserBookStatus() error = %v, want mutation error surfaced", err)
 	}
@@ -138,9 +138,53 @@ func TestClient_UpdateUserBookStatus_StatusOnly(t *testing.T) {
 			"user_book_reads": []any{map[string]any{"id": 7}, map[string]any{"id": 8}},
 		}}}, nil
 	})
-	reads, err := c.UpdateUserBookStatus(context.Background(), 200, StatusCurrentlyReading, nil, nil)
-	if err != nil || !slices.Equal(reads, []int64{7, 8}) {
-		t.Errorf("UpdateUserBookStatus() = %v, %v; want [7 8]", reads, err)
+	e, err := c.UpdateUserBookStatus(context.Background(), 200, StatusCurrentlyReading, nil, nil, nil)
+	if err != nil || !slices.Equal(e.ReadIDs, []int64{7, 8}) {
+		t.Errorf("UpdateUserBookStatus() = %+v, %v; want reads [7 8]", e, err)
+	}
+}
+
+func TestClient_UpdateUserBookStatus_SwitchesEdition(t *testing.T) {
+	_, c := newTestServer(t, func(query string, vars map[string]any) (any, error) {
+		obj := vars["object"].(map[string]any)
+		if obj["status_id"] != float64(StatusCurrentlyReading) || obj["edition_id"] != float64(42) || len(obj) != 2 {
+			t.Errorf("update object = %v, want status_id and edition_id", obj)
+		}
+		if !strings.Contains(query, "edition { audio_seconds pages }") {
+			t.Errorf("update query = %q, want the edition length selected", query)
+		}
+		return map[string]any{"update_user_book": map[string]any{"id": 200, "error": nil, "user_book": map[string]any{
+			"edition": map[string]any{"audio_seconds": 36000, "pages": nil}, "user_book_reads": []any{},
+		}}}, nil
+	})
+	edition := int64(42)
+	e, err := c.UpdateUserBookStatus(context.Background(), 200, StatusCurrentlyReading, nil, nil, &edition)
+	if err != nil || e.Length != (EditionLength{AudioSeconds: 36000}) {
+		t.Errorf("UpdateUserBookStatus() = %+v, %v; want 36000 s", e, err)
+	}
+}
+
+func TestClient_FindAudioEdition(t *testing.T) {
+	audio := int64(42)
+	tests := []struct {
+		name  string
+		books []map[string]any
+		want  *int64
+	}{
+		{"has one", []map[string]any{{"default_audio_edition_id": 42}}, &audio},
+		{"none, no other format used", []map[string]any{{"default_audio_edition_id": nil, "default_ebook_edition_id": 5}}, nil},
+		{"unknown book", []map[string]any{}, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, c := newTestServer(t, func(string, map[string]any) (any, error) {
+				return map[string]any{"books": tt.books}, nil
+			})
+			got, err := c.FindAudioEdition(context.Background(), 777)
+			if err != nil || !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("FindAudioEdition() = %v, %v; want %v", got, err, tt.want)
+			}
+		})
 	}
 }
 
@@ -207,8 +251,8 @@ func TestClient_UserBookDetails(t *testing.T) {
 	}{
 		{"gone", []map[string]any{}, nil},
 		{"bare entry", []map[string]any{{"rating": nil, "has_review": false, "private_notes": nil, "user_book_reads": []map[string]any{}}}, &UserBookDetails{ReadIDs: []int64{}}},
-		{"rated reviewed with notes and reads", []map[string]any{{"rating": 4.5, "has_review": true, "private_notes": "hm", "user_book_reads": []map[string]any{{"id": 11}, {"id": 12}}}},
-			&UserBookDetails{Rating: ptrF(4.5), HasReview: true, HasNotes: true, ReadIDs: []int64{11, 12}}},
+		{"rated reviewed with notes and reads", []map[string]any{{"rating": 4.5, "has_review": true, "private_notes": "hm", "edition_id": 7, "user_book_reads": []map[string]any{{"id": 11}, {"id": 12}}}},
+			&UserBookDetails{Rating: ptrF(4.5), HasReview: true, HasNotes: true, EditionID: ptrI(7), ReadIDs: []int64{11, 12}}},
 		{"empty notes are no notes", []map[string]any{{"rating": nil, "has_review": false, "private_notes": "", "user_book_reads": []map[string]any{}}}, &UserBookDetails{ReadIDs: []int64{}}},
 	}
 	for _, tt := range tests {
@@ -232,6 +276,8 @@ func TestClient_UserBookDetails(t *testing.T) {
 
 func ptrF(f float64) *float64 { return &f }
 
+func ptrI(n int64) *int64 { return &n }
+
 // A mutation that returns no user_book yields no read ids, not a panic.
 func TestClient_NullUserBookReads(t *testing.T) {
 	_, c := newTestServer(t, func(query string, vars map[string]any) (any, error) {
@@ -240,12 +286,13 @@ func TestClient_NullUserBookReads(t *testing.T) {
 		}
 		return map[string]any{"update_user_book": map[string]any{"id": 9, "error": nil, "user_book": nil}}, nil
 	})
-	id, reads, err := c.InsertUserBook(context.Background(), 777, StatusRead, nil, nil, nil)
-	if err != nil || id != 9 || reads != nil {
-		t.Errorf("InsertUserBook() = %d, %v, %v; want 9, nil, nil", id, reads, err)
+	want := Entry{ID: 9}
+	e, err := c.InsertUserBook(context.Background(), 777, StatusRead, nil, nil, nil)
+	if err != nil || !reflect.DeepEqual(e, want) {
+		t.Errorf("InsertUserBook() = %+v, %v; want %+v", e, err, want)
 	}
-	reads, err = c.UpdateUserBookStatus(context.Background(), 9, StatusRead, nil, nil)
-	if err != nil || reads != nil {
-		t.Errorf("UpdateUserBookStatus() = %v, %v; want nil, nil", reads, err)
+	e, err = c.UpdateUserBookStatus(context.Background(), 9, StatusRead, nil, nil, nil)
+	if err != nil || !reflect.DeepEqual(e, want) {
+		t.Errorf("UpdateUserBookStatus() = %+v, %v; want %+v", e, err, want)
 	}
 }

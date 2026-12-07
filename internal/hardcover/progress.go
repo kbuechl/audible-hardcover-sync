@@ -5,87 +5,162 @@ import (
 	"fmt"
 )
 
+// EditionLength is how long an edition is on Hardcover; 0 means unknown.
+type EditionLength struct {
+	AudioSeconds int
+	Pages        int
+}
+
+// ReadProgress is the progress stored on a read; 0 when unset.
+type ReadProgress struct {
+	Seconds int
+	Pages   int
+}
+
+// Progress is how far into a book to set a read, in the unit its edition
+// stores: Hardcover silently drops seconds sent to a print edition's read.
+type Progress struct {
+	Amount  int
+	InPages bool // Amount is pages, not seconds
+}
+
+// ProgressAt converts a percent complete into progress on an edition l
+// long. The percent is taken of Hardcover's own length, because that is
+// what Hardcover divides by to show a percent. runtimeSeconds (Audible's
+// runtime) is used when the edition has no length at all.
+func (l EditionLength) ProgressAt(percent float64, runtimeSeconds int) Progress {
+	switch {
+	case l.AudioSeconds > 0:
+		return Progress{Amount: portion(percent, l.AudioSeconds)}
+	case l.Pages > 0:
+		return Progress{Amount: portion(percent, l.Pages), InPages: true}
+	}
+	return Progress{Amount: portion(percent, runtimeSeconds)}
+}
+
+// portion is percent of length, rounded down.
+func portion(percent float64, length int) int {
+	return int(percent / 100 * float64(length))
+}
+
+// Ahead reports whether p is further along than r, in p's unit.
+func (p Progress) Ahead(r ReadProgress) bool {
+	if p.InPages {
+		return p.Amount > r.Pages
+	}
+	return p.Amount > r.Seconds
+}
+
+// field is the read field that holds p.
+func (p Progress) field() string {
+	if p.InPages {
+		return "progress_pages"
+	}
+	return "progress_seconds"
+}
+
 // SetReadProgress records listening progress on a user_book's most recent
-// read record, creating one if the book has none. Hardcover creates a read
-// record automatically when a book is added as Currently Reading, so the
-// update path is the common one.
+// read record, creating one if the book has none. It looks both the read
+// and the edition's length up, so callers that have a read id from a
+// mutation response use UpdateReadProgress instead: the lookup can miss a
+// read Hardcover just added, and a second one would be created.
 //
-// percent is converted to seconds against the entry's Hardcover edition
-// length, because Hardcover shows progress_seconds / edition length; using
-// Audible's runtime instead skews the percent when the two lengths differ.
-// fallbackSeconds is used when the edition has no length.
-//
-// Hardcover's read mutations report failures in their own "error" field
-// with an HTTP 200, so that field is checked as well as GraphQL errors.
-func (c *Client) SetReadProgress(ctx context.Context, userBookID int64, percent float64, fallbackSeconds int) error {
-	readID, audioSeconds, err := c.latestRead(ctx, userBookID)
+// Progress is never lowered and a finished read is never changed. written
+// reports whether anything was sent to Hardcover.
+func (c *Client) SetReadProgress(ctx context.Context, userBookID int64, percent float64, runtimeSeconds int) (written bool, err error) {
+	latest, err := c.latestRead(ctx, userBookID)
 	if err != nil {
-		return err
+		return false, err
 	}
-	seconds := fallbackSeconds
-	if audioSeconds > 0 {
-		seconds = ProgressSecondsFor(percent, audioSeconds)
+	p := latest.length.ProgressAt(percent, runtimeSeconds)
+	if latest.finished || !p.Ahead(latest.progress) {
+		return false, nil
 	}
-	progress := map[string]any{"progress_seconds": seconds}
-
-	if readID == 0 {
-		var out struct {
-			Result mutationResult `json:"insert_user_book_read"`
+	if latest.id != 0 {
+		if err := c.UpdateReadProgress(ctx, latest.id, p); err != nil {
+			return false, err
 		}
-		q := `mutation InsertUserBookRead($userBookID: Int!, $read: DatesReadInput!) {
-			insert_user_book_read(user_book_id: $userBookID, user_book_read: $read) { id error }
-		}`
-		if err := c.do(ctx, q, map[string]any{"userBookID": userBookID, "read": progress}, &out); err != nil {
-			return fmt.Errorf("insert user_book_read: %w", err)
-		}
-		return out.Result.err("insert user_book_read")
+		return true, nil
 	}
-
-	var out struct {
-		Result mutationResult `json:"update_user_book_read"`
+	if _, err := c.insertRead(ctx, userBookID, map[string]any{p.field(): p.Amount}); err != nil {
+		return false, err
 	}
-	q := `mutation UpdateUserBookRead($id: Int!, $object: DatesReadInput!) {
-		update_user_book_read(id: $id, object: $object) { id error }
-	}`
-	if err := c.do(ctx, q, map[string]any{"id": readID, "object": progress}, &out); err != nil {
-		return fmt.Errorf("update user_book_read: %w", err)
-	}
-	return out.Result.err("update user_book_read")
+	return true, nil
 }
 
-// ProgressSecondsFor converts a percent complete into seconds of a book
-// lengthSeconds long.
-func ProgressSecondsFor(percent float64, lengthSeconds int) int {
-	return int(percent / 100 * float64(lengthSeconds))
+// latestRead is a user_book's newest read, with the entry's edition length.
+type latestRead struct {
+	id       int64 // 0 when the entry has no reads
+	finished bool
+	progress ReadProgress
+	length   EditionLength
 }
 
-// latestRead returns the newest read record's id (0 if there is none) and
-// the user_book's edition length in seconds (0 if unknown).
-func (c *Client) latestRead(ctx context.Context, userBookID int64) (readID int64, audioSeconds int, err error) {
+func (c *Client) latestRead(ctx context.Context, userBookID int64) (latestRead, error) {
 	var out struct {
 		Reads []struct {
-			ID int64 `json:"id"`
+			ID         int64   `json:"id"`
+			FinishedAt *string `json:"finished_at"`
+			readProgressJSON
 		} `json:"user_book_reads"`
 		UserBooks []struct {
-			Edition *struct {
-				AudioSeconds *int `json:"audio_seconds"`
-			} `json:"edition"`
+			Edition *editionJSON `json:"edition"`
 		} `json:"user_books"`
 	}
 	q := `query LatestRead($userBookID: Int!) {
-		user_book_reads(where: {user_book_id: {_eq: $userBookID}}, order_by: {id: desc}, limit: 1) { id }
-		user_books(where: {id: {_eq: $userBookID}}) { edition { audio_seconds } }
+		user_book_reads(where: {user_book_id: {_eq: $userBookID}}, order_by: {id: desc}, limit: 1) { id finished_at progress_seconds progress_pages }
+		user_books(where: {id: {_eq: $userBookID}}) { edition { audio_seconds pages } }
 	}`
 	if err := c.do(ctx, q, map[string]any{"userBookID": userBookID}, &out); err != nil {
-		return 0, 0, fmt.Errorf("find latest user_book_read: %w", err)
+		return latestRead{}, fmt.Errorf("find latest user_book_read: %w", err)
 	}
+	var l latestRead
 	if len(out.Reads) > 0 {
-		readID = out.Reads[0].ID
+		r := out.Reads[0]
+		l.id, l.finished, l.progress = r.ID, r.FinishedAt != nil, r.progress()
 	}
-	if len(out.UserBooks) > 0 && out.UserBooks[0].Edition != nil && out.UserBooks[0].Edition.AudioSeconds != nil {
-		audioSeconds = *out.UserBooks[0].Edition.AudioSeconds
+	if len(out.UserBooks) > 0 {
+		l.length = out.UserBooks[0].Edition.length()
 	}
-	return readID, audioSeconds, nil
+	return l, nil
+}
+
+// readProgressJSON is a read's stored progress as Hardcover returns it.
+type readProgressJSON struct {
+	ProgressSeconds *int `json:"progress_seconds"`
+	ProgressPages   *int `json:"progress_pages"`
+}
+
+func (r readProgressJSON) progress() ReadProgress {
+	return ReadProgress{Seconds: orZero(r.ProgressSeconds), Pages: orZero(r.ProgressPages)}
+}
+
+// editionJSON is an edition as Hardcover returns it.
+type editionJSON struct {
+	ReadingFormatID *int `json:"reading_format_id"`
+	AudioSeconds    *int `json:"audio_seconds"`
+	Pages           *int `json:"pages"`
+}
+
+// length is the edition's length; zero for a nil (missing) edition.
+func (e *editionJSON) length() EditionLength {
+	if e == nil {
+		return EditionLength{}
+	}
+	return EditionLength{AudioSeconds: orZero(e.AudioSeconds), Pages: orZero(e.Pages)}
+}
+
+// audiobook reports whether the edition is an audiobook, by its format or
+// by having a running time.
+func (e *editionJSON) audiobook() bool {
+	return e != nil && (orZero(e.ReadingFormatID) == readingFormatAudio || orZero(e.AudioSeconds) > 0)
+}
+
+func orZero(n *int) int {
+	if n == nil {
+		return 0
+	}
+	return *n
 }
 
 type mutationResult struct {

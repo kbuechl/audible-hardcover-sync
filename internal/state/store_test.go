@@ -290,6 +290,36 @@ func TestStore_Open_AddsCoverURLToExistingDB(t *testing.T) {
 	}
 }
 
+func TestStore_Open_AddsEditionColumnsToExistingActions(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Schema as it existed before the edition columns were added.
+	if _, err := db.Exec(`CREATE TABLE sync_actions (
+		id INTEGER PRIMARY KEY AUTOINCREMENT, asin TEXT NOT NULL, kind TEXT NOT NULL,
+		user_book_id INTEGER NOT NULL DEFAULT 0, read_id INTEGER NOT NULL DEFAULT 0,
+		prev_status_id INTEGER NOT NULL DEFAULT 0, prior_read_ids TEXT NOT NULL DEFAULT 'null',
+		created_read_ids TEXT NOT NULL DEFAULT 'null', rating INTEGER, at TEXT NOT NULL);
+		INSERT INTO sync_actions (asin, kind, user_book_id, at) VALUES ('OLD', 'promoted', 200, '2026-01-01T00:00:00Z');`); err != nil {
+		t.Fatalf("seed old schema: %v", err)
+	}
+	db.Close()
+
+	for i := 0; i < 2; i++ { // second open must not fail on the existing columns
+		s, err := Open(path)
+		if err != nil {
+			t.Fatalf("Open() #%d error = %v", i+1, err)
+		}
+		acts, err := s.Actions("OLD")
+		s.Close()
+		if err != nil || len(acts) != 1 || acts[0].UserBookID != 200 || acts[0].PrevEditionID != 0 || acts[0].SetEditionID != 0 {
+			t.Fatalf("Actions(OLD) = %+v, %v; want the old row without editions", acts, err)
+		}
+	}
+}
+
 func TestForgetDeletesRow(t *testing.T) {
 	s := openTestStore(t)
 	if err := s.Upsert(BookState{ASIN: "A1", Status: StatusFinished}); err != nil {
