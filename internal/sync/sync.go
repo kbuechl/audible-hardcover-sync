@@ -49,8 +49,9 @@ type Notifier interface {
 	// NotifyReview says count books are waiting for the user's review.
 	NotifyReview(ctx context.Context, count int) error
 	// NotifyFinished asks the user to rate books they finished. It fails
-	// only when no service accepted the message.
-	NotifyFinished(ctx context.Context, books []state.FinishedBook) error
+	// only when no service accepted the message; attempted then says
+	// whether any service was actually sent it.
+	NotifyFinished(ctx context.Context, books []state.FinishedBook) (attempted bool, err error)
 }
 
 // Deps bundles Run's dependencies so they can be swapped for fakes in tests.
@@ -245,9 +246,16 @@ func Run(ctx context.Context, d Deps) (Result, error) {
 
 		// Audible can mark a book finished without a date (e.g. "mark as
 		// finished" partway through). Hardcover would fill in today, so the
-		// date is cleared instead. A failure here is only logged.
+		// date is cleared instead, on the read the insert returned: a lookup
+		// can still miss it. A failure here is only logged.
 		if status == state.StatusFinished && userDate == nil {
-			if err := d.Hardcover.ClearFinishDate(ctx, entry.ID); err != nil {
+			var err error
+			if readID := newestRead(entry.ReadIDs()); readID != 0 {
+				err = d.Hardcover.ClearReadFinishDate(ctx, readID)
+			} else {
+				err = d.Hardcover.ClearFinishDate(ctx, entry.ID)
+			}
+			if err != nil {
 				slog.Error("clear hardcover finish date", "asin", item.ASIN, "book_id", bookID, "error", err)
 			}
 		}
@@ -256,7 +264,7 @@ func Run(ctx context.Context, d Deps) (Result, error) {
 		// only logged. Recording 0% makes the next sync retry the push.
 		recordedPercent := item.PercentComplete
 		if status == state.StatusInProgress {
-			if err := setInsertedProgress(ctx, d, item, entry); err != nil {
+			if err := setEntryProgress(ctx, d, item, entry); err != nil {
 				slog.Error("set hardcover progress", "asin", item.ASIN, "book_id", bookID, "error", err)
 				recordedPercent = 0
 			}
@@ -267,7 +275,7 @@ func Run(ctx context.Context, d Deps) (Result, error) {
 		// whole entry anyway, so at worst its preview over-counts.
 		recordAction(d, state.SyncAction{
 			ASIN: item.ASIN, Kind: state.ActionInserted, UserBookID: entry.ID,
-			Rating: item.Rating, CreatedReadIDs: entry.ReadIDs,
+			Rating: item.Rating, CreatedReadIDs: entry.ReadIDs(),
 		})
 
 		if err := d.Store.Upsert(state.BookState{

@@ -17,14 +17,13 @@ func TestClient_FetchUserBooks_LatestReadProgress(t *testing.T) {
 		}
 		return map[string]any{"user_books": []map[string]any{
 			{"id": 200, "book_id": 888, "status_id": StatusCurrentlyReading,
-				"edition":         map[string]any{"audio_seconds": 55440},
-				"user_book_reads": []map[string]any{{"progress_seconds": 1200}}},
+				"edition":    map[string]any{"audio_seconds": 55440},
+				"open_reads": []map[string]any{{"id": 21, "progress_seconds": 1200, "progress": 2.2}}},
 			{"id": 300, "book_id": 999, "status_id": StatusCurrentlyReading,
-				"user_book_reads": []map[string]any{{"progress_seconds": nil}}},
+				"open_reads": []map[string]any{{"id": 31, "progress_seconds": nil, "progress": nil, "edition": map[string]any{"pages": 90}}}},
 			{"id": 400, "book_id": 111, "status_id": StatusCurrentlyReading, "edition_id": 7, "rating": 4.5, "book": map[string]any{"slug": "emma"},
-				"edition":         map[string]any{"reading_format_id": 1, "pages": 435},
-				"open_reads":      []map[string]any{{"id": 41, "progress_pages": 90}},
-				"user_book_reads": []map[string]any{{"progress_pages": 100}}},
+				"edition":    map[string]any{"reading_format_id": 1, "pages": 435},
+				"open_reads": []map[string]any{{"id": 41, "progress_pages": 90}}},
 			{"id": 500, "book_id": 222, "status_id": StatusWantToRead, "edition_id": 8,
 				"edition": map[string]any{"reading_format_id": 2}},
 		}}, nil
@@ -34,17 +33,17 @@ func TestClient_FetchUserBooks_LatestReadProgress(t *testing.T) {
 	if err != nil {
 		t.Fatalf("FetchUserBooks() error = %v", err)
 	}
-	if got := books[888].ProgressSeconds; got != 1200 {
-		t.Errorf("books[888].ProgressSeconds = %d, want 1200", got)
+	if got, want := books[888].OpenReads[0], (Read{ID: 21, Progress: ReadProgress{Seconds: 1200, Percent: 2.2}, Length: EditionLength{AudioSeconds: 55440}}); got != want {
+		t.Errorf("read 21 = %+v, want %+v (entry's edition)", got, want)
 	}
 	if got := books[888].AudioSeconds; got != 55440 {
 		t.Errorf("books[888].AudioSeconds = %d, want 55440", got)
 	}
-	if got := books[999].ProgressSeconds; got != 0 {
-		t.Errorf("books[999].ProgressSeconds = %d, want 0 for null progress", got)
+	if got, want := books[999].OpenReads[0], (Read{ID: 31, Length: EditionLength{Pages: 90}}); got != want {
+		t.Errorf("read 31 = %+v, want %+v (its own edition)", got, want)
 	}
 	b := books[111]
-	if b.Pages != 435 || b.ProgressPages != 100 || b.Audiobook || b.EditionID == nil || *b.EditionID != 7 || b.OpenProgress[41].Pages != 90 || !b.Rated || b.Slug != "emma" {
+	if b.Pages != 435 || b.Audiobook || b.EditionID == nil || *b.EditionID != 7 || b.OpenReads[0].Progress.Pages != 90 || !b.Rated || b.Slug != "emma" {
 		t.Errorf("print entry = %+v", b)
 	}
 	if books[888].Rated || books[888].Slug != "" {
@@ -57,7 +56,7 @@ func TestClient_FetchUserBooks_LatestReadProgress(t *testing.T) {
 
 func TestClient_InsertUserBook_ReturnsID(t *testing.T) {
 	_, c := newTestServer(t, func(query string, vars map[string]any) (any, error) {
-		if !strings.Contains(query, "user_book_reads { id }") {
+		if !strings.Contains(query, "user_book_reads { id finished_at ") {
 			t.Errorf("insert query = %q, want the entry's reads selected", query)
 		}
 		return map[string]any{"insert_user_book": map[string]any{"id": 4321, "user_book": map[string]any{
@@ -69,7 +68,7 @@ func TestClient_InsertUserBook_ReturnsID(t *testing.T) {
 	if err != nil {
 		t.Fatalf("InsertUserBook() error = %v", err)
 	}
-	if e.ID != 4321 || !slices.Equal(e.ReadIDs, []int64{55}) || e.Length != (EditionLength{Pages: 435}) || e.Slug != "emma" {
+	if e.ID != 4321 || !slices.Equal(e.ReadIDs(), []int64{55}) || e.Reads[0].Length != (EditionLength{Pages: 435}) || e.Slug != "emma" {
 		t.Errorf("InsertUserBook() = %+v; want 4321, [55], 435 pages", e)
 	}
 }
@@ -94,6 +93,8 @@ func TestClient_SetReadProgress(t *testing.T) {
 		{name: "never lowers pages", existingRead: []map[string]any{{"id": 55, "progress_pages": 300}}, pages: 435},
 		{name: "never lowers seconds", existingRead: []map[string]any{{"id": 55, "progress_seconds": 5000}}},
 		{name: "finished read is left alone", existingRead: []map[string]any{{"id": 55, "finished_at": "2025-01-01"}}, pages: 435},
+		{name: "older open read behind a finished one", existingRead: []map[string]any{{"id": 60, "finished_at": "2025-01-01"}, {"id": 55}}, pages: 435, wantMutation: "update_user_book_read", wantSeconds: 243, wantPages: true},
+		{name: "read's own edition decides the unit", existingRead: []map[string]any{{"id": 55, "edition": map[string]any{"pages": 435}}}, audioSeconds: 55440, wantMutation: "update_user_book_read", wantSeconds: 243, wantPages: true},
 		{name: "mutation error field is an error", existingRead: []map[string]any{{"id": 55}}, wantMutation: "update_user_book_read", wantSeconds: 504, mutationErr: "nope", wantErr: true},
 	}
 	for _, tt := range tests {
@@ -153,4 +154,42 @@ func nilIfEmpty(s string) any {
 		return nil
 	}
 	return s
+}
+
+func TestProgress_Ahead(t *testing.T) {
+	const hour = 3600
+	audio10h, audio40h := EditionLength{AudioSeconds: 10 * hour}, EditionLength{AudioSeconds: 40 * hour}
+	print435 := EditionLength{Pages: 435}
+	tests := []struct {
+		name    string
+		length  EditionLength
+		percent float64
+		stored  ReadProgress
+		want    bool
+	}{
+		{"empty read", audio10h, 5, ReadProgress{}, true},
+		{"zero target", audio10h, 0, ReadProgress{}, false},
+		{"print to audio, behind", audio10h, 40, ReadProgress{Pages: 217, Percent: 49.885}, false},
+		{"print to audio, ahead", audio10h, 51, ReadProgress{Pages: 217, Percent: 49.885}, true},
+		{"audio to print, behind", print435, 40, ReadProgress{Seconds: 5 * hour, Percent: 50}, false},
+		{"audio to print, ahead", print435, 60, ReadProgress{Seconds: 5 * hour, Percent: 50}, true},
+		{"40h to 10h, ahead with fewer seconds", audio10h, 60, ReadProgress{Seconds: 20 * hour, Percent: 50}, true},
+		{"40h to 10h, behind", audio10h, 40, ReadProgress{Seconds: 20 * hour, Percent: 50}, false},
+		{"10h to 40h, behind with more seconds", audio40h, 40, ReadProgress{Seconds: 5 * hour, Percent: 50}, false},
+		{"same page, percent rounded by Hardcover", print435, 50, ReadProgress{Pages: 217, Percent: 49.885}, false},
+		{"next page", print435, 50.2, ReadProgress{Pages: 217, Percent: 49.885}, true},
+		{"percent unknown, same unit ahead", audio10h, 50, ReadProgress{Seconds: 100}, true},
+		{"percent unknown, same unit behind", audio10h, 50, ReadProgress{Seconds: 9 * hour}, false},
+		{"percent unknown, only other unit", audio10h, 50, ReadProgress{Pages: 10}, false},
+		{"length unknown, same unit ahead", EditionLength{}, 50, ReadProgress{Seconds: 100, Percent: 99}, true},
+		{"length unknown, only other unit", EditionLength{}, 50, ReadProgress{Pages: 10, Percent: 1}, false},
+		{"length unknown, only a percent", EditionLength{}, 50, ReadProgress{Percent: 1}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.length.ProgressAt(tt.percent, 10*hour).Ahead(tt.stored); got != tt.want {
+				t.Errorf("Ahead(%+v) = %v, want %v", tt.stored, got, tt.want)
+			}
+		})
+	}
 }

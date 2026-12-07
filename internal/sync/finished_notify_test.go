@@ -208,3 +208,32 @@ func TestNotifyFinished(t *testing.T) {
 		})
 	}
 }
+
+// A service can deliver and still report an error, so a book is dropped
+// after three failed sends. Failures before anything was sent don't count.
+func TestNotifyFinished_GivesUpAfterThreeSends(t *testing.T) {
+	store, n := newTestStore(t), &fakeNotifier{finishedErr: errors.New("down"), notAttempted: true}
+	if err := addFinished(store, state.FinishedBook{ASIN: "A1", Slug: "emma", QueuedAt: finishedNow}); err != nil {
+		t.Fatal(err)
+	}
+	fail := func(times int) {
+		for range times {
+			if err := NotifyFinished(context.Background(), store, n, true, finishedNow); err == nil {
+				t.Error("NotifyFinished() error = nil, want the send failure")
+			}
+		}
+	}
+	fail(5)
+	n.notAttempted = false
+	fail(2)
+	if got := queuedSlugs(t, store); fmt.Sprint(got) != "[emma]" {
+		t.Fatalf("after two sends queued = %v, want [emma]", got)
+	}
+	if err := addFinished(store, state.FinishedBook{ASIN: "A2", Slug: "dune", QueuedAt: finishedNow}); err != nil {
+		t.Fatal(err)
+	}
+	fail(1)
+	if got := queuedSlugs(t, store); fmt.Sprint(got) != "[dune]" {
+		t.Errorf("after the third send queued = %v, want only [dune]", got)
+	}
+}

@@ -475,11 +475,6 @@ type UserBook struct {
 	ID       int64
 	BookID   int64
 	StatusID int
-	// ProgressSeconds is the listening progress on the most recent read
-	// record, 0 when there is none or it is unset.
-	ProgressSeconds int
-	// ProgressPages is the same for a print edition, which stores pages.
-	ProgressPages int
 	// AudioSeconds is the length of the entry's edition on Hardcover, which
 	// Hardcover divides progress by to show a percent. 0 when unknown.
 	AudioSeconds int
@@ -496,10 +491,8 @@ type UserBook struct {
 	// LastReadDate is the most recent finish date Hardcover has for the
 	// entry, nil when it has none.
 	LastReadDate *time.Time
-	// OpenReadIDs lists the entry's reads that have no finish date.
-	OpenReadIDs []int64
-	// OpenProgress is the progress stored on each open read, by read id.
-	OpenProgress map[int64]ReadProgress
+	// OpenReads lists the entry's reads that have no finish date.
+	OpenReads []Read
 }
 
 // Length is the length of the entry's edition.
@@ -507,9 +500,9 @@ func (u UserBook) Length() EditionLength {
 	return EditionLength{AudioSeconds: u.AudioSeconds, Pages: u.Pages}
 }
 
-// Progress is the progress stored on the entry's most recent read.
-func (u UserBook) Progress() ReadProgress {
-	return ReadProgress{Seconds: u.ProgressSeconds, Pages: u.ProgressPages}
+// OpenReadIDs lists the ids of the entry's open reads.
+func (u UserBook) OpenReadIDs() []int64 {
+	return readIDsOf(u.OpenReads)
 }
 
 // FetchUserBooks fetches all of the authenticated user's user_books rows
@@ -533,11 +526,7 @@ func (c *Client) FetchUserBooks(ctx context.Context) (map[int64]UserBook, error)
 			Book         *bookJSON    `json:"book"`
 			EditionID    *int64       `json:"edition_id"`
 			Edition      *editionJSON `json:"edition"`
-			OpenReads    []struct {
-				ID int64 `json:"id"`
-				readProgressJSON
-			} `json:"open_reads"`
-			UserBookReads []readProgressJSON `json:"user_book_reads"`
+			OpenReads    []readJSON   `json:"open_reads"`
 		} `json:"user_books"`
 	}
 	gqlQuery := `query FetchUserBooks($userID: Int!) {
@@ -550,11 +539,7 @@ func (c *Client) FetchUserBooks(ctx context.Context) (map[int64]UserBook, error)
 			book { slug }
 			edition_id
 			edition { reading_format_id audio_seconds pages }
-			open_reads: user_book_reads(where: {finished_at: {_is_null: true}}) { id progress_seconds progress_pages }
-			user_book_reads(order_by: {id: desc}, limit: 1) {
-				progress_seconds
-				progress_pages
-			}
+			open_reads: user_book_reads(where: {finished_at: {_is_null: true}}) { ` + readFields + ` }
 		}
 	}`
 	if err := c.do(ctx, gqlQuery, map[string]any{"userID": userID}, &out); err != nil {
@@ -563,10 +548,6 @@ func (c *Client) FetchUserBooks(ctx context.Context) (map[int64]UserBook, error)
 
 	books := make(map[int64]UserBook, len(out.UserBooks))
 	for _, ub := range out.UserBooks {
-		var progress ReadProgress
-		if len(ub.UserBookReads) > 0 {
-			progress = ub.UserBookReads[0].progress()
-		}
 		length := ub.Edition.length()
 		var lastRead *time.Time
 		if ub.LastReadDate != nil {
@@ -574,27 +555,18 @@ func (c *Client) FetchUserBooks(ctx context.Context) (map[int64]UserBook, error)
 				lastRead = &t
 			}
 		}
-		openIDs := make([]int64, 0, len(ub.OpenReads))
-		openProgress := make(map[int64]ReadProgress, len(ub.OpenReads))
-		for _, r := range ub.OpenReads {
-			openIDs = append(openIDs, r.ID)
-			openProgress[r.ID] = r.progress()
-		}
 		books[ub.BookID] = UserBook{
-			ID:              ub.ID,
-			BookID:          ub.BookID,
-			StatusID:        ub.StatusID,
-			ProgressSeconds: progress.Seconds,
-			ProgressPages:   progress.Pages,
-			AudioSeconds:    length.AudioSeconds,
-			Pages:           length.Pages,
-			EditionID:       ub.EditionID,
-			Audiobook:       ub.Edition.audiobook(),
-			Rated:           ub.Rating != nil && *ub.Rating > 0,
-			Slug:            ub.Book.slug(),
-			LastReadDate:    lastRead,
-			OpenReadIDs:     openIDs,
-			OpenProgress:    openProgress,
+			ID:           ub.ID,
+			BookID:       ub.BookID,
+			StatusID:     ub.StatusID,
+			AudioSeconds: length.AudioSeconds,
+			Pages:        length.Pages,
+			EditionID:    ub.EditionID,
+			Audiobook:    ub.Edition.audiobook(),
+			Rated:        ub.Rating != nil && *ub.Rating > 0,
+			Slug:         ub.Book.slug(),
+			LastReadDate: lastRead,
+			OpenReads:    toReads(ub.OpenReads, length),
 		}
 	}
 	return books, nil

@@ -134,7 +134,10 @@ func toLibraryItem(b audiblesdk.Book) LibraryItem {
 	}
 	var rating *int
 	if b.ProvidedReview != nil && b.ProvidedReview.Ratings != nil {
-		rating = b.ProvidedReview.Ratings.OverallRating
+		// Audible may send 0 for a book the user hasn't rated.
+		if r := b.ProvidedReview.Ratings.OverallRating; r != nil && *r > 0 {
+			rating = r
+		}
 	}
 	return LibraryItem{
 		// Audible's product id is an ISBN for some older titles, which the

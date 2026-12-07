@@ -131,7 +131,7 @@ func TestClient_UpdateUserBookStatus_StatusOnly(t *testing.T) {
 		if obj["status_id"] != float64(StatusCurrentlyReading) || len(obj) != 1 {
 			t.Errorf("update object = %v, want only status_id", obj)
 		}
-		if !strings.Contains(query, "user_book_reads { id }") {
+		if !strings.Contains(query, "user_book_reads { id finished_at ") {
 			t.Errorf("update query = %q, want the entry's reads selected", query)
 		}
 		return map[string]any{"update_user_book": map[string]any{"id": 200, "error": nil, "user_book": map[string]any{
@@ -139,7 +139,7 @@ func TestClient_UpdateUserBookStatus_StatusOnly(t *testing.T) {
 		}}}, nil
 	})
 	e, err := c.UpdateUserBookStatus(context.Background(), 200, StatusCurrentlyReading, nil, nil, nil)
-	if err != nil || !slices.Equal(e.ReadIDs, []int64{7, 8}) {
+	if err != nil || !slices.Equal(e.ReadIDs(), []int64{7, 8}) {
 		t.Errorf("UpdateUserBookStatus() = %+v, %v; want reads [7 8]", e, err)
 	}
 }
@@ -154,12 +154,12 @@ func TestClient_UpdateUserBookStatus_SwitchesEdition(t *testing.T) {
 			t.Errorf("update query = %q, want the edition length selected", query)
 		}
 		return map[string]any{"update_user_book": map[string]any{"id": 200, "error": nil, "user_book": map[string]any{
-			"edition": map[string]any{"audio_seconds": 36000, "pages": nil}, "user_book_reads": []any{},
+			"edition": map[string]any{"audio_seconds": 36000, "pages": nil}, "user_book_reads": []any{map[string]any{"id": 7}},
 		}}}, nil
 	})
 	edition := int64(42)
 	e, err := c.UpdateUserBookStatus(context.Background(), 200, StatusCurrentlyReading, nil, nil, &edition)
-	if err != nil || e.Length != (EditionLength{AudioSeconds: 36000}) {
+	if err != nil || len(e.Reads) != 1 || e.Reads[0].Length != (EditionLength{AudioSeconds: 36000}) {
 		t.Errorf("UpdateUserBookStatus() = %+v, %v; want 36000 s", e, err)
 	}
 }

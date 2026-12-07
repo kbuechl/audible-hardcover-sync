@@ -75,7 +75,7 @@ func startRelisten(ctx context.Context, d Deps, item audible.LibraryItem, status
 	}
 	slog.Info("re-listen started", "asin", item.ASIN, "title", item.Title, "read_id", readID)
 	// StartRead may adopt a read that was already open; only a new one is ours.
-	if !slices.Contains(existing.OpenReadIDs, readID) {
+	if !slices.Contains(existing.OpenReadIDs(), readID) {
 		recordAction(d, state.SyncAction{ASIN: item.ASIN, Kind: state.ActionReadStarted, UserBookID: existing.ID, ReadID: readID})
 	}
 	persist(d, item, status, item.PercentComplete, bookID, &readID)
@@ -86,7 +86,8 @@ func startRelisten(ctx context.Context, d Deps, item audible.LibraryItem, status
 // when Audible says the book is finished again.
 func continueRelisten(ctx context.Context, d Deps, item audible.LibraryItem, status state.Status, existing hardcover.UserBook, prior *state.BookState, bookID int64) bool {
 	readID := *prior.RelistenReadID
-	if !slices.Contains(existing.OpenReadIDs, readID) {
+	i := slices.IndexFunc(existing.OpenReads, func(r hardcover.Read) bool { return r.ID == readID })
+	if i < 0 {
 		// The read was finished or deleted on Hardcover, e.g. by CWA when
 		// the book was finished on an e-reader (CWA writes to the newest
 		// open read). Hardcover's answer wins: stop tracking it.
@@ -111,13 +112,13 @@ func continueRelisten(ctx context.Context, d Deps, item audible.LibraryItem, sta
 		return false
 	}
 	// Another app (e.g. CWA) may have moved the same read further already.
-	p, current := progressOn(item, existing.Length()), existing.OpenProgress[readID]
-	if err := raiseReadProgress(ctx, d, readID, p, current); err != nil {
+	raised, err := raiseReadProgress(ctx, d, item, existing.OpenReads[i])
+	if err != nil {
 		slog.Error("set hardcover re-listen progress", "asin", item.ASIN, "read_id", readID, "error", err)
 		return false
 	}
 	persist(d, item, status, item.PercentComplete, bookID, &readID)
-	return p.Ahead(current)
+	return raised
 }
 
 // syncExisting handles a book that is already in the user's Hardcover
@@ -189,7 +190,8 @@ func finishCurrentlyReading(ctx context.Context, d Deps, item audible.LibraryIte
 // moveStatus moves an existing entry forward to statusID, then sets
 // progress or clears the finish date Hardcover fills in, on the read the
 // status change returned. A Want to Read entry without reads is switched to
-// the audiobook edition on the way (see audioEditionFor). It logs the move so Remove can put the entry back.
+// the audiobook edition on the way (see audioEditionFor). It logs the move
+// so Remove can put the entry back.
 func moveStatus(ctx context.Context, d Deps, item audible.LibraryItem, status state.Status, existing hardcover.UserBook, bookID int64, statusID int, rating *int, userDate *time.Time) bool {
 	priorReads, priorOK := readIDs(ctx, d, item, existing.ID)
 	editionID := audioEditionFor(ctx, d, item, existing, bookID, priorReads, priorOK)
@@ -201,17 +203,17 @@ func moveStatus(ctx context.Context, d Deps, item audible.LibraryItem, status st
 	slog.Info("moved hardcover book forward", "title", item.Title, "book_id", bookID, "from", existing.StatusID, "to", statusID)
 
 	// Hardcover lists a just-added read only after a short delay, so the
-	// read the status change touched is taken from its response: a read it
+	// read a move to Read touched is taken from its response: a read it
 	// created, else the open read it finished in place. Never a past read
-	// the user finished. Progress falls back to the by-entry lookup.
+	// the user finished.
 	var created []int64
 	if priorOK {
-		created = createdSince(priorReads, entry.ReadIDs)
+		created = createdSince(priorReads, entry.ReadIDs())
 	}
 	readID := newestRead(created)
 	var finishedInPlace int64
 	if readID == 0 {
-		readID = newestRead(intersect(existing.OpenReadIDs, entry.ReadIDs))
+		readID = newestRead(intersect(existing.OpenReadIDs(), entry.ReadIDs()))
 		if statusID == hardcover.StatusRead {
 			finishedInPlace = readID
 		}
@@ -228,13 +230,7 @@ func moveStatus(ctx context.Context, d Deps, item audible.LibraryItem, status st
 			slog.Error("clear hardcover finish date", "asin", item.ASIN, "book_id", bookID, "error", err)
 		}
 	case status == state.StatusInProgress:
-		var err error
-		if readID != 0 {
-			err = raiseReadProgress(ctx, d, readID, progressOn(item, entry.Length), existing.OpenProgress[readID])
-		} else {
-			_, err = d.Hardcover.SetReadProgress(ctx, existing.ID, item.PercentComplete, item.RuntimeSeconds)
-		}
-		if err != nil {
+		if err := setEntryProgress(ctx, d, item, entry); err != nil {
 			slog.Error("set hardcover progress", "asin", item.ASIN, "book_id", bookID, "error", err)
 			percent = 0 // retried on the next sync, like a new book
 		}

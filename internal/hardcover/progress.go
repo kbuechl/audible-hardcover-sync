@@ -15,6 +15,31 @@ type EditionLength struct {
 type ReadProgress struct {
 	Seconds int
 	Pages   int
+	// Percent is Hardcover's own figure. After an edition switch it stays
+	// right while Seconds or Pages still belong to the old edition.
+	Percent float64
+}
+
+// Read is one read of a library entry.
+type Read struct {
+	ID       int64
+	Finished bool // has a finish date
+	Progress ReadProgress
+	// Length is that of the read's own edition, or of the entry's edition
+	// when the read has none.
+	Length EditionLength
+}
+
+// NewestOpen returns the unfinished read with the highest id, nil when
+// there is none.
+func NewestOpen(reads []Read) *Read {
+	var newest *Read
+	for i, r := range reads {
+		if !r.Finished && (newest == nil || r.ID > newest.ID) {
+			newest = &reads[i]
+		}
+	}
+	return newest
 }
 
 // Progress is how far into a book to set a read, in the unit its edition
@@ -22,6 +47,7 @@ type ReadProgress struct {
 type Progress struct {
 	Amount  int
 	InPages bool // Amount is pages, not seconds
+	Length  int  // the edition's length in the same unit; 0 when unknown
 }
 
 // ProgressAt converts a percent complete into progress on an edition l
@@ -31,9 +57,9 @@ type Progress struct {
 func (l EditionLength) ProgressAt(percent float64, runtimeSeconds int) Progress {
 	switch {
 	case l.AudioSeconds > 0:
-		return Progress{Amount: portion(percent, l.AudioSeconds)}
+		return Progress{Amount: portion(percent, l.AudioSeconds), Length: l.AudioSeconds}
 	case l.Pages > 0:
-		return Progress{Amount: portion(percent, l.Pages), InPages: true}
+		return Progress{Amount: portion(percent, l.Pages), InPages: true, Length: l.Pages}
 	}
 	return Progress{Amount: portion(percent, runtimeSeconds)}
 }
@@ -43,12 +69,29 @@ func portion(percent float64, length int) int {
 	return int(percent / 100 * float64(length))
 }
 
-// Ahead reports whether p is further along than r, in p's unit.
+// percentEpsilon absorbs Hardcover's rounding of a read's percent, so the
+// amount it already stores is not sent again.
+const percentEpsilon = 0.01
+
+// Ahead reports whether p is further along than r. Percents are compared
+// when known, since r's amount may be of another edition. Otherwise the
+// amounts are, and progress known only in some other form counts as ahead
+// of p: it can't be compared, and progress must never be lowered.
 func (p Progress) Ahead(r ReadProgress) bool {
-	if p.InPages {
-		return p.Amount > r.Pages
+	if p.Amount <= 0 {
+		return false
 	}
-	return p.Amount > r.Seconds
+	if p.Length > 0 && r.Percent > 0 {
+		return float64(p.Amount)/float64(p.Length)*100 > r.Percent+percentEpsilon
+	}
+	same := r.Seconds
+	if p.InPages {
+		same = r.Pages
+	}
+	if same == 0 {
+		return r == ReadProgress{}
+	}
+	return p.Amount > same
 }
 
 // field is the read field that holds p.
@@ -59,80 +102,93 @@ func (p Progress) field() string {
 	return "progress_seconds"
 }
 
-// SetReadProgress records listening progress on a user_book's most recent
-// read record, creating one if the book has none. It looks both the read
-// and the edition's length up, so callers that have a read id from a
-// mutation response use UpdateReadProgress instead: the lookup can miss a
-// read Hardcover just added, and a second one would be created.
+// SetReadProgress records listening progress on a user_book's newest open
+// read, creating a read if the book has none. It looks the reads up, so
+// callers that have them from a mutation response use UpdateReadProgress
+// instead: the lookup can miss a read Hardcover just added, and a second
+// one would be created.
 //
-// Progress is never lowered and a finished read is never changed. written
-// reports whether anything was sent to Hardcover.
+// Progress is never lowered, and a book with only finished reads is left
+// alone. written reports whether anything was sent to Hardcover.
 func (c *Client) SetReadProgress(ctx context.Context, userBookID int64, percent float64, runtimeSeconds int) (written bool, err error) {
-	latest, err := c.latestRead(ctx, userBookID)
+	reads, length, err := c.listReads(ctx, userBookID)
 	if err != nil {
 		return false, err
 	}
-	p := latest.length.ProgressAt(percent, runtimeSeconds)
-	if latest.finished || !p.Ahead(latest.progress) {
+	if len(reads) == 0 {
+		p := length.ProgressAt(percent, runtimeSeconds)
+		if p.Amount <= 0 {
+			return false, nil
+		}
+		_, err := c.insertRead(ctx, userBookID, map[string]any{p.field(): p.Amount})
+		return err == nil, err
+	}
+	open := NewestOpen(reads)
+	if open == nil {
 		return false, nil
 	}
-	if latest.id != 0 {
-		if err := c.UpdateReadProgress(ctx, latest.id, p); err != nil {
-			return false, err
-		}
-		return true, nil
+	p := open.Length.ProgressAt(percent, runtimeSeconds)
+	if !p.Ahead(open.Progress) {
+		return false, nil
 	}
-	if _, err := c.insertRead(ctx, userBookID, map[string]any{p.field(): p.Amount}); err != nil {
-		return false, err
-	}
-	return true, nil
+	err = c.UpdateReadProgress(ctx, open.ID, p)
+	return err == nil, err
 }
 
-// latestRead is a user_book's newest read, with the entry's edition length.
-type latestRead struct {
-	id       int64 // 0 when the entry has no reads
-	finished bool
-	progress ReadProgress
-	length   EditionLength
-}
-
-func (c *Client) latestRead(ctx context.Context, userBookID int64) (latestRead, error) {
+// listReads returns a user_book's reads, newest first, and the length of
+// the entry's edition.
+func (c *Client) listReads(ctx context.Context, userBookID int64) ([]Read, EditionLength, error) {
 	var out struct {
-		Reads []struct {
-			ID         int64   `json:"id"`
-			FinishedAt *string `json:"finished_at"`
-			readProgressJSON
-		} `json:"user_book_reads"`
+		Reads     []readJSON `json:"user_book_reads"`
 		UserBooks []struct {
 			Edition *editionJSON `json:"edition"`
 		} `json:"user_books"`
 	}
-	q := `query LatestRead($userBookID: Int!) {
-		user_book_reads(where: {user_book_id: {_eq: $userBookID}}, order_by: {id: desc}, limit: 1) { id finished_at progress_seconds progress_pages }
+	q := `query ListReads($userBookID: Int!) {
+		user_book_reads(where: {user_book_id: {_eq: $userBookID}}, order_by: {id: desc}) { ` + readFields + ` }
 		user_books(where: {id: {_eq: $userBookID}}) { edition { audio_seconds pages } }
 	}`
 	if err := c.do(ctx, q, map[string]any{"userBookID": userBookID}, &out); err != nil {
-		return latestRead{}, fmt.Errorf("find latest user_book_read: %w", err)
+		return nil, EditionLength{}, fmt.Errorf("list user_book_reads: %w", err)
 	}
-	var l latestRead
-	if len(out.Reads) > 0 {
-		r := out.Reads[0]
-		l.id, l.finished, l.progress = r.ID, r.FinishedAt != nil, r.progress()
-	}
+	var length EditionLength
 	if len(out.UserBooks) > 0 {
-		l.length = out.UserBooks[0].Edition.length()
+		length = out.UserBooks[0].Edition.length()
 	}
-	return l, nil
+	return toReads(out.Reads, length), length, nil
 }
 
-// readProgressJSON is a read's stored progress as Hardcover returns it.
-type readProgressJSON struct {
-	ProgressSeconds *int `json:"progress_seconds"`
-	ProgressPages   *int `json:"progress_pages"`
+// readFields selects what readJSON decodes.
+const readFields = `id finished_at progress progress_seconds progress_pages edition { audio_seconds pages }`
+
+// readJSON is a read as Hardcover returns it.
+type readJSON struct {
+	ID              int64        `json:"id"`
+	FinishedAt      *string      `json:"finished_at"`
+	Progress        *float64     `json:"progress"`
+	ProgressSeconds *int         `json:"progress_seconds"`
+	ProgressPages   *int         `json:"progress_pages"`
+	Edition         *editionJSON `json:"edition"`
 }
 
-func (r readProgressJSON) progress() ReadProgress {
-	return ReadProgress{Seconds: orZero(r.ProgressSeconds), Pages: orZero(r.ProgressPages)}
+// toReads converts the reads of an entry whose edition is entryLength long.
+func toReads(in []readJSON, entryLength EditionLength) []Read {
+	out := make([]Read, len(in))
+	for i, r := range in {
+		out[i] = Read{
+			ID:       r.ID,
+			Finished: r.FinishedAt != nil,
+			Progress: ReadProgress{Seconds: orZero(r.ProgressSeconds), Pages: orZero(r.ProgressPages)},
+			Length:   entryLength,
+		}
+		if r.Progress != nil {
+			out[i].Progress.Percent = *r.Progress
+		}
+		if r.Edition != nil {
+			out[i].Length = r.Edition.length()
+		}
+	}
+	return out
 }
 
 // editionJSON is an edition as Hardcover returns it.

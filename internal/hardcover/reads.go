@@ -85,22 +85,32 @@ func (c *Client) updateRead(ctx context.Context, readID int64, object map[string
 // Entry is a library entry as a mutation's response describes it, which is
 // current even where a listing right after still lags.
 type Entry struct {
-	ID      int64
-	ReadIDs []int64 // nil when the mutation returned no user_book
-	Length  EditionLength
-	Slug    string // the book's page name on hardcover.app
+	ID    int64
+	Reads []Read // nil when the mutation returned no user_book
+	Slug  string // the book's page name on hardcover.app
+}
+
+// ReadIDs lists the ids of the entry's reads.
+func (e Entry) ReadIDs() []int64 {
+	return readIDsOf(e.Reads)
+}
+
+func readIDsOf(reads []Read) []int64 {
+	ids := make([]int64, len(reads))
+	for i, r := range reads {
+		ids[i] = r.ID
+	}
+	return ids
 }
 
 // entryFields selects what entryJSON decodes.
-const entryFields = `book { slug } edition { audio_seconds pages } user_book_reads { id }`
+const entryFields = `book { slug } edition { audio_seconds pages } user_book_reads { ` + readFields + ` }`
 
 // entryJSON is the user_book a mutation returns.
 type entryJSON struct {
 	Book    *bookJSON    `json:"book"`
 	Edition *editionJSON `json:"edition"`
-	Reads   []struct {
-		ID int64 `json:"id"`
-	} `json:"user_book_reads"`
+	Reads   []readJSON   `json:"user_book_reads"`
 }
 
 // entry converts u, the response for user_book id; only the id is known
@@ -109,11 +119,7 @@ func (u *entryJSON) entry(id int64) Entry {
 	if u == nil {
 		return Entry{ID: id}
 	}
-	ids := make([]int64, len(u.Reads))
-	for i, r := range u.Reads {
-		ids[i] = r.ID
-	}
-	return Entry{ID: id, ReadIDs: ids, Length: u.Edition.length(), Slug: u.Book.slug()}
+	return Entry{ID: id, Reads: toReads(u.Reads, u.Edition.length()), Slug: u.Book.slug()}
 }
 
 // bookJSON is a book as Hardcover returns it.
@@ -167,11 +173,11 @@ func (c *Client) UpdateUserBookStatus(ctx context.Context, userBookID int64, sta
 // Hardcover fills in today's date when a book is added as Read without
 // one, which is wrong for a book whose finish date is unknown.
 func (c *Client) ClearFinishDate(ctx context.Context, userBookID int64) error {
-	latest, err := c.latestRead(ctx, userBookID)
-	if err != nil || latest.id == 0 {
+	reads, _, err := c.listReads(ctx, userBookID)
+	if err != nil || len(reads) == 0 {
 		return err
 	}
-	return c.updateRead(ctx, latest.id, map[string]any{"finished_at": nil})
+	return c.updateRead(ctx, reads[0].ID, map[string]any{"finished_at": nil})
 }
 
 // ClearReadFinishDate removes the finish date from one read. Callers that

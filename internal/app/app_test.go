@@ -244,7 +244,7 @@ func TestPreferences_FinishedNotify(t *testing.T) {
 
 type countingNotifier struct{ review []int }
 
-func (n *countingNotifier) NotifyFinished(context.Context, []state.FinishedBook) error { return nil }
+func (n *countingNotifier) NotifyFinished(context.Context, []state.FinishedBook) (bool, error) { return true, nil }
 
 func (n *countingNotifier) NotifyUnmatched(context.Context, []state.BookState) error { return nil }
 func (n *countingNotifier) Configured() bool                                         { return true }

@@ -21,24 +21,29 @@ func progressedSince(item audible.LibraryItem, status state.Status, prior *state
 	return status == state.StatusInProgress && item.PercentComplete > prior.PercentComplete
 }
 
-// setInsertedProgress sets progress on a book just added to Hardcover: on
-// the read the insert returned, since a lookup can still miss that read and
-// would add a second one. The lookup is only for an insert without reads.
-func setInsertedProgress(ctx context.Context, d Deps, item audible.LibraryItem, entry hardcover.Entry) error {
-	if readID := newestRead(entry.ReadIDs); readID != 0 {
-		return raiseReadProgress(ctx, d, readID, progressOn(item, entry.Length), hardcover.ReadProgress{})
+// setEntryProgress sets progress on a book just added or moved up: on the
+// newest open read the mutation returned, since a lookup can still miss
+// that read and would add a second one. With only finished reads there is
+// nothing to write to. The lookup is only for a response without reads.
+func setEntryProgress(ctx context.Context, d Deps, item audible.LibraryItem, entry hardcover.Entry) error {
+	var err error
+	if len(entry.Reads) == 0 {
+		_, err = d.Hardcover.SetReadProgress(ctx, entry.ID, item.PercentComplete, item.RuntimeSeconds)
+	} else if read := hardcover.NewestOpen(entry.Reads); read != nil {
+		_, err = raiseReadProgress(ctx, d, item, *read)
 	}
-	_, err := d.Hardcover.SetReadProgress(ctx, entry.ID, item.PercentComplete, item.RuntimeSeconds)
 	return err
 }
 
-// raiseReadProgress sets a read's progress to p unless current, the
-// progress already on it, is as far along.
-func raiseReadProgress(ctx context.Context, d Deps, readID int64, p hardcover.Progress, current hardcover.ReadProgress) error {
-	if !p.Ahead(current) {
-		return nil
+// raiseReadProgress moves a read forward to Audible's percent. It reports
+// whether it did: a read already as far along is left alone.
+func raiseReadProgress(ctx context.Context, d Deps, item audible.LibraryItem, read hardcover.Read) (bool, error) {
+	p := progressOn(item, read.Length)
+	if !p.Ahead(read.Progress) {
+		return false, nil
 	}
-	return d.Hardcover.UpdateReadProgress(ctx, readID, p)
+	err := d.Hardcover.UpdateReadProgress(ctx, read.ID, p)
+	return err == nil, err
 }
 
 // pushExistingProgress moves progress forward on a book that is already
@@ -49,7 +54,9 @@ func pushExistingProgress(ctx context.Context, d Deps, item audible.LibraryItem,
 	if status != state.StatusInProgress || existing.StatusID != hardcover.StatusCurrentlyReading {
 		return false, false
 	}
-	if !progressOn(item, existing.Length()).Ahead(existing.Progress()) {
+	// Without an open read, SetReadProgress finds out whether the entry has
+	// no reads (it adds one) or only finished ones (left alone).
+	if read := hardcover.NewestOpen(existing.OpenReads); read != nil && !progressOn(item, read.Length).Ahead(read.Progress) {
 		return false, false
 	}
 	written, err := d.Hardcover.SetReadProgress(ctx, existing.ID, item.PercentComplete, item.RuntimeSeconds)

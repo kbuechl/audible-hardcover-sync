@@ -15,6 +15,11 @@ import (
 // long an unsent message about it is retried.
 const finishedMaxAge = 7 * 24 * time.Hour
 
+// finishedMaxAttempts is how many failed sends a book gets. A service can
+// deliver a message and still report an error, which must not repeat it
+// every sync.
+const finishedMaxAttempts = 3
+
 // finishedOn reports whether finished books are messaged about at all.
 func finishedOn(d Deps) bool {
 	return d.FinishedNotify && d.Notifier.Configured()
@@ -68,7 +73,7 @@ func clearFinished(store *state.Store) error {
 
 // NotifyFinished sends one message for the queued finished books and
 // empties the queue. A send error keeps them for the next sync, until they
-// are finishedMaxAge old. With the message off (on false) or nowhere to
+// are finishedMaxAge old or have failed finishedMaxAttempts times. With the message off (on false) or nowhere to
 // send, the queue is emptied without a message.
 func NotifyFinished(ctx context.Context, store *state.Store, n Notifier, on bool, now time.Time) error {
 	if !on || !n.Configured() {
@@ -93,12 +98,28 @@ func NotifyFinished(ctx context.Context, store *state.Store, n Notifier, on bool
 		}
 	}
 	if len(books) > 0 {
-		if sendErr := n.NotifyFinished(ctx, books); sendErr != nil {
+		if attempted, sendErr := n.NotifyFinished(ctx, books); sendErr != nil {
+			if attempted {
+				books = afterFailedSend(books)
+			}
 			if err := store.SetFinishedQueue(books); err != nil {
-				slog.Error("drop old finished messages", "error", err)
+				slog.Error("keep finished messages for retry", "error", err)
 			}
 			return fmt.Errorf("send finished message: %w", sendErr)
 		}
 	}
 	return store.SetFinishedQueue(nil)
+}
+
+// afterFailedSend counts a failed send on each book and returns those that
+// get another try.
+func afterFailedSend(books []state.FinishedBook) []state.FinishedBook {
+	var out []state.FinishedBook
+	for _, b := range books {
+		b.Attempts++
+		if b.Attempts < finishedMaxAttempts {
+			out = append(out, b)
+		}
+	}
+	return out
 }

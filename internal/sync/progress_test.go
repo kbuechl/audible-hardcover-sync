@@ -86,7 +86,8 @@ func TestRun_CurrentlyReadingPrintProgress(t *testing.T) {
 			fh := newFakeHardcover()
 			fh.audioEdition[777] = 42
 			fh.userBooks[777] = hardcover.UserBook{ID: 200, BookID: 777, StatusID: hardcover.StatusCurrentlyReading,
-				Pages: 435, EditionID: int64Ptr(7), ProgressPages: tt.pages, ProgressSeconds: tt.seconds}
+				Pages: 435, EditionID: int64Ptr(7), OpenReads: []hardcover.Read{{ID: 450, Length: hardcover.EditionLength{Pages: 435},
+					Progress: hardcover.ReadProgress{Pages: tt.pages, Seconds: tt.seconds}}}}
 			item := itemA1(50)
 			item.RuntimeSeconds = tt.runtime
 			runA1(t, fh, newTestStore(t), item)
@@ -154,7 +155,7 @@ func TestRun_PromoteSwitchesToAudioEdition(t *testing.T) {
 		{"no audio edition", itemA1(50), printBook, func(f *fakeHardcover) { f.audioEdition = nil; f.audioEditionByBook[777] = 99 }, false, 0, 0, 200},
 		{"lookup error", itemA1(50), printBook, func(f *fakeHardcover) { f.audioErr = errors.New("down") }, false, 0, 0, 200},
 		{"has a read", itemA1(50), printBook, func(f *fakeHardcover) { f.existingReads[200] = []int64{600} }, false, 0, 0, 0},
-		{"reads unknown", itemA1(50), printBook, func(f *fakeHardcover) { f.readIDsErr = errors.New("down") }, false, 0, 0, 0},
+		{"reads unknown", itemA1(50), printBook, func(f *fakeHardcover) { f.readIDsErr = errors.New("down") }, false, 0, 0, 200},
 		{"Currently Reading finished", finished, finishedCR, nil, false, 0, 0, 0},
 	}
 	for _, tt := range tests {
@@ -200,5 +201,99 @@ func TestRun_PromoteNeverLowersOpenRead(t *testing.T) {
 	}
 	if fh.statusUpdates[200].statusID != hardcover.StatusCurrentlyReading {
 		t.Errorf("status = %+v, want Currently Reading", fh.statusUpdates[200])
+	}
+}
+
+// On a Currently Reading entry only the newest open read counts: an older
+// or finished read is neither compared with nor written to.
+func TestRun_PushUsesNewestOpenRead(t *testing.T) {
+	read := func(id int64, seconds int) hardcover.Read {
+		return hardcover.Read{ID: id, Progress: hardcover.ReadProgress{Seconds: seconds}}
+	}
+	tests := []struct {
+		name  string
+		open  []hardcover.Read
+		setup func(*fakeHardcover)
+		want  map[int64]int
+	}{
+		{"newest open read behind", []hardcover.Read{read(450, 1000), read(400, 9000)}, nil, map[int64]int{200: 5000}},
+		{"newest open read ahead", []hardcover.Read{read(400, 1000), read(450, 9000)}, nil, map[int64]int{}},
+		{"only finished reads", nil, func(f *fakeHardcover) { f.existingReads[200], f.finishedReads[400] = []int64{400}, true }, map[int64]int{}},
+		{"no reads", nil, nil, map[int64]int{200: 5000}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fh, store := newFakeHardcover(), newTestStore(t)
+			fh.userBooks[777] = hardcover.UserBook{ID: 200, BookID: 777, StatusID: hardcover.StatusCurrentlyReading, OpenReads: tt.open}
+			if tt.setup != nil {
+				tt.setup(fh)
+			}
+			runA1(t, fh, store, itemA1(50))
+			if fmt.Sprint(fh.progress) != fmt.Sprint(tt.want) {
+				t.Errorf("progress = %v, want %v", fh.progress, tt.want)
+			}
+			if bs, _ := store.Get("A1"); bs.PercentComplete != 50 {
+				t.Errorf("recorded percent = %v, want 50 (final, not retried)", bs.PercentComplete)
+			}
+		})
+	}
+}
+
+// When the reads before a promotion are unknown, progress still goes to the
+// open read in the response, never through the lagging lookup.
+func TestRun_PromoteWithoutPriorReadsAddsNoDuplicate(t *testing.T) {
+	tests := []struct {
+		name        string
+		insertRead  bool
+		existing    []int64 // finished reads
+		wantSeconds map[int64]int
+	}{
+		{"read added by the move", true, nil, map[int64]int{9001: 5000}},
+		{"only a finished read: final", false, []int64{400}, map[int64]int{}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fh, store := newFakeHardcover(), newTestStore(t)
+			fh.insertRead, fh.readIDsErr = tt.insertRead, errors.New("down")
+			fh.existingReads[200] = tt.existing
+			for _, id := range tt.existing {
+				fh.finishedReads[id] = true
+			}
+			fh.userBooks[777] = hardcover.UserBook{ID: 200, BookID: 777, StatusID: hardcover.StatusWantToRead}
+			runA1(t, fh, store, itemA1(50))
+			if fmt.Sprint(fh.readProgress) != fmt.Sprint(tt.wantSeconds) || len(fh.progress) != 0 || len(fh.progressReads) != 0 {
+				t.Errorf("read progress %v, lookups %v, reads added %v; want %v only", fh.readProgress, fh.progress, fh.progressReads, tt.wantSeconds)
+			}
+			if act := onlyAction(t, store, "A1"); len(act.CreatedReadIDs) != 0 {
+				t.Errorf("claimed reads = %v, want none", act.CreatedReadIDs)
+			}
+			if bs, _ := store.Get("A1"); bs.PercentComplete != 50 {
+				t.Errorf("recorded percent = %v, want 50", bs.PercentComplete)
+			}
+		})
+	}
+}
+
+// The read's own edition decides the unit, not the entry's.
+func TestRelisten_UsesReadsOwnEdition(t *testing.T) {
+	restart := ptrTime("2026-10-18T05:29:00Z")
+	fh, store := newRelistenFixture(t, readBook("2026-06-27"),
+		&state.BookState{ASIN: "A1", Status: state.StatusInProgress, PercentComplete: 2, HardcoverBookID: int64Ptr(777), RelistenReadID: int64Ptr(450)})
+	fh.reads[450] = &fakeRead{userBookID: 200}
+	fh.readLength = map[int64]hardcover.EditionLength{450: {Pages: 400}}
+	runOnce(t, &fakeAudible{items: []audible.LibraryItem{relistenItem(50, false, restart)}}, fh, store)
+	if r := fh.reads[450]; r.progressPages != 200 || r.progressSeconds != 0 {
+		t.Errorf("read = %+v, want 200 pages", r)
+	}
+}
+
+// A book added as Read without a date has the date cleared on the read the
+// insert returned; the lookup would miss that read.
+func TestRun_InsertClearsDateOnResponseRead(t *testing.T) {
+	fh := newFakeHardcover()
+	fh.insertRead = true
+	runA1(t, fh, newTestStore(t), audible.LibraryItem{ASIN: "A1", IsFinished: true, PercentComplete: 100})
+	if fmt.Sprint(fh.clearedReads) != "[9001]" || len(fh.clearedDates) != 0 {
+		t.Errorf("cleared reads %v, by entry %v; want read 9001 only", fh.clearedReads, fh.clearedDates)
 	}
 }

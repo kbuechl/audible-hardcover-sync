@@ -42,6 +42,7 @@ type FinishedBook struct {
 	Title    string    `json:"title"`
 	Slug     string    `json:"slug"` // Hardcover's page for the book
 	QueuedAt time.Time `json:"queuedAt"`
+	Attempts int       `json:"attempts"` // failed sends so far
 }
 
 // SyncReport is the outcome of the most recent sync, shown in the web UI.

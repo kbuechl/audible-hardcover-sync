@@ -41,13 +41,13 @@ func (n *Notifier) NotifyUnmatched(ctx context.Context, items []state.BookState)
 
 	sender, err := shoutrrr.CreateSender(n.urls...)
 	if err != nil {
-		return fmt.Errorf("create notification sender: %w", err)
+		return fmt.Errorf("create notification sender: %w", redact(err))
 	}
 
 	msg := buildMessage(items, n.publicURL)
 	for _, sendErr := range sender.Send(msg, nil) {
 		if sendErr != nil {
-			return fmt.Errorf("send notification: %w", sendErr)
+			return fmt.Errorf("send notification: %w", redact(sendErr))
 		}
 	}
 	return nil
@@ -62,11 +62,11 @@ func (n *Notifier) NotifyReview(ctx context.Context, count int) error {
 	}
 	sender, err := shoutrrr.CreateSender(n.urls...)
 	if err != nil {
-		return fmt.Errorf("create notification sender: %w", err)
+		return fmt.Errorf("create notification sender: %w", redact(err))
 	}
 	for _, sendErr := range sender.Send(buildReviewMessage(count, n.publicURL), nil) {
 		if sendErr != nil {
-			return fmt.Errorf("send notification: %w", sendErr)
+			return fmt.Errorf("send notification: %w", redact(sendErr))
 		}
 	}
 	return nil
@@ -75,26 +75,29 @@ func (n *Notifier) NotifyReview(ctx context.Context, count int) error {
 // NotifyFinished sends one message asking the user to rate the books they
 // finished. Each service is tried on its own, and one accepting it counts
 // as sent (the others are logged), so a broken service can't cause the
-// message to repeat. It is a no-op without notification URLs or books.
-func (n *Notifier) NotifyFinished(ctx context.Context, books []state.FinishedBook) error {
+// message to repeat. attempted reports whether any service was actually
+// sent the message. It is a no-op without notification URLs or books.
+func (n *Notifier) NotifyFinished(ctx context.Context, books []state.FinishedBook) (attempted bool, err error) {
 	if len(n.urls) == 0 || len(books) == 0 {
-		return nil
+		return false, nil
 	}
 	msg := buildFinishedMessage(books)
 	var failed []error
 	for _, u := range n.urls {
-		if err := send(u, msg); err != nil {
+		sent, err := send(u, msg)
+		attempted = attempted || sent
+		if err != nil {
 			failed = append(failed, fmt.Errorf("%s: %w", Mask(u), err))
 		}
 	}
-	err := errors.Join(failed...)
+	err = errors.Join(failed...)
 	if len(failed) == len(n.urls) {
-		return fmt.Errorf("send notification: %w", err)
+		return attempted, fmt.Errorf("send notification: %w", err)
 	}
 	if err != nil {
 		slog.Error("send finished message to some services", "error", err)
 	}
-	return nil
+	return attempted, nil
 }
 
 const bookURL = "https://hardcover.app/books/"
