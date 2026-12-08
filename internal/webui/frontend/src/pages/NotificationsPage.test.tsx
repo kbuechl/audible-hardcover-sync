@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import NotificationsPage from './NotificationsPage'
@@ -6,7 +6,7 @@ import * as api from '../api'
 import type { Preferences } from '../types'
 
 const prefs: Preferences = {
-  syncInterval: '6h0m0s', matchConfidence: 'medium', publicUrl: 'http://x', syncMode: 'confirm_all', reviewNotify: 'weekly',
+  syncInterval: '6h0m0s', matchConfidence: 'medium', publicUrl: 'http://x', syncMode: 'confirm_all', reviewNotify: 'weekly', finishedNotify: 'on',
 }
 
 describe('NotificationsPage', () => {
@@ -53,9 +53,22 @@ describe('NotificationsPage', () => {
     expect(await screen.findByText('Books waiting for review')).toBeInTheDocument()
     const select = await screen.findByLabelText('Review message')
     await waitFor(() => expect(select).toHaveValue('weekly'))
-    expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual(['After each sync', 'Once a day', 'Once a week', 'Off'])
+    expect(within(select).getAllByRole('option').map((o) => o.textContent)).toEqual(['After each sync', 'Once a day', 'Once a week', 'Off'])
     await user.selectOptions(select, 'daily')
     await waitFor(() => expect(save).toHaveBeenCalledWith({ ...prefs, reviewNotify: 'daily' }))
     expect(await screen.findByText('Saved.')).toBeInTheDocument()
+  })
+
+  it('turns the finished-book message off without clobbering other preferences', async () => {
+    const save = vi.spyOn(api, 'savePreferences').mockImplementation(async (p) => p)
+    const user = userEvent.setup()
+    render(<NotificationsPage />)
+    expect(await screen.findByText('Finished books')).toBeInTheDocument()
+    const select = await screen.findByLabelText('Finished message')
+    await waitFor(() => expect(select).toHaveValue('on'))
+    await user.selectOptions(select, 'off')
+    await waitFor(() => expect(save).toHaveBeenCalledWith({ ...prefs, finishedNotify: 'off' }))
+    expect(await screen.findByText('Saved.')).toBeInTheDocument()
+    expect(select).toHaveValue('off')
   })
 })

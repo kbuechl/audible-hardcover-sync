@@ -22,6 +22,7 @@ const (
 	keyLastSync    = "last_sync"
 	keyPreferences = "preferences"
 	keyReviewSent  = "review_notified_at"
+	keyFinished    = "finished_queue"
 )
 
 // Preferences are the general settings made in the web UI. Empty fields
@@ -32,6 +33,16 @@ type Preferences struct {
 	PublicURL       string `json:"publicUrl"`
 	SyncMode        string `json:"syncMode"`
 	ReviewNotify    string `json:"reviewNotify"`
+	FinishedNotify  string `json:"finishedNotify"`
+}
+
+// FinishedBook is a book waiting for its "You finished ..." message.
+type FinishedBook struct {
+	ASIN     string    `json:"asin"`
+	Title    string    `json:"title"`
+	Slug     string    `json:"slug"` // Hardcover's page for the book
+	QueuedAt time.Time `json:"queuedAt"`
+	Attempts int       `json:"attempts"` // failed sends so far
 }
 
 // SyncReport is the outcome of the most recent sync, shown in the web UI.
@@ -110,6 +121,18 @@ func (s *Store) ReviewNotifiedAt() (time.Time, error) {
 // SetReviewNotifiedAt records when a review message was last sent.
 func (s *Store) SetReviewNotifiedAt(t time.Time) error {
 	return s.setJSON(keyReviewSent, t)
+}
+
+// FinishedQueue returns the books whose finished message isn't sent yet.
+func (s *Store) FinishedQueue() ([]FinishedBook, error) {
+	var books []FinishedBook
+	_, err := s.getJSON(keyFinished, &books)
+	return books, err
+}
+
+// SetFinishedQueue replaces the books whose finished message isn't sent yet.
+func (s *Store) SetFinishedQueue(books []FinishedBook) error {
+	return s.setJSON(keyFinished, books)
 }
 
 // LastSync returns the most recent sync's report, or nil before the first.

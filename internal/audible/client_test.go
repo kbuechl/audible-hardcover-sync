@@ -191,3 +191,12 @@ func TestResponseGroupsIncludeOrigin(t *testing.T) {
 		t.Errorf("responseGroups missing %q; got %v", "origin_asin", responseGroups)
 	}
 }
+
+func TestToLibraryItem_UnratedIsNil(t *testing.T) {
+	for rating, want := range map[int]bool{-1: false, 0: false, 1: true, 5: true} {
+		item := toLibraryItem(audiblesdk.Book{ProvidedReview: &audiblesdk.ProvidedReview{Ratings: &audiblesdk.ReviewRatings{OverallRating: &rating}}})
+		if (item.Rating != nil) != want {
+			t.Errorf("rating %d: got %v, want set %v", rating, item.Rating, want)
+		}
+	}
+}

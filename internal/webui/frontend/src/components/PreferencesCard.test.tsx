@@ -7,7 +7,7 @@ import * as api from '../api'
 describe('PreferencesCard', () => {
   beforeEach(() => {
     vi.restoreAllMocks()
-    vi.spyOn(api, 'fetchPreferences').mockResolvedValue({ syncInterval: '6h0m0s', matchConfidence: 'strict', publicUrl: '', syncMode: 'confirm_shared', reviewNotify: 'after_sync' })
+    vi.spyOn(api, 'fetchPreferences').mockResolvedValue({ syncInterval: '6h0m0s', matchConfidence: 'strict', publicUrl: '', syncMode: 'confirm_shared', reviewNotify: 'after_sync', finishedNotify: 'on' })
   })
 
   it('saves changed preferences', async () => {
@@ -19,7 +19,7 @@ describe('PreferencesCard', () => {
     await user.click(screen.getByRole('button', { name: /use http/i }))
     await user.click(screen.getByRole('button', { name: /save preferences/i }))
     await waitFor(() =>
-      expect(save).toHaveBeenCalledWith({ syncInterval: '30m0s', matchConfidence: 'medium', publicUrl: window.location.origin, syncMode: 'confirm_shared', reviewNotify: 'after_sync' }),
+      expect(save).toHaveBeenCalledWith({ syncInterval: '30m0s', matchConfidence: 'medium', publicUrl: window.location.origin, syncMode: 'confirm_shared', reviewNotify: 'after_sync', finishedNotify: 'on' }),
     )
     expect(await screen.findByText('Saved.')).toBeInTheDocument()
   })
@@ -39,7 +39,7 @@ describe('PreferencesCard', () => {
 
   it('shows the four sync modes with the current one selected, and saves the chosen one', async () => {
     vi.spyOn(api, 'fetchPreferences').mockResolvedValue({
-      syncInterval: '6h0m0s', matchConfidence: 'strict', publicUrl: '', syncMode: 'skip_shared', reviewNotify: 'daily',
+      syncInterval: '6h0m0s', matchConfidence: 'strict', publicUrl: '', syncMode: 'skip_shared', reviewNotify: 'daily', finishedNotify: 'on',
     })
     const save = vi.spyOn(api, 'savePreferences').mockImplementation(async (p) => p)
     const user = userEvent.setup()
@@ -54,7 +54,7 @@ describe('PreferencesCard', () => {
     await user.click(screen.getByRole('button', { name: /save preferences/i }))
     await waitFor(() =>
       expect(save).toHaveBeenCalledWith({
-        syncInterval: '6h0m0s', matchConfidence: 'strict', publicUrl: '', syncMode: 'confirm_all', reviewNotify: 'daily',
+        syncInterval: '6h0m0s', matchConfidence: 'strict', publicUrl: '', syncMode: 'confirm_all', reviewNotify: 'daily', finishedNotify: 'on',
       }),
     )
   })

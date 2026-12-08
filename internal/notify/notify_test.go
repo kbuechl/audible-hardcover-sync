@@ -2,6 +2,10 @@ package notify
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/kbuechl/audible-hardcover-sync/internal/state"
@@ -137,5 +141,87 @@ func TestNotifier_NotifyReview_NoOp(t *testing.T) {
 func TestNotifier_Configured(t *testing.T) {
 	if New(nil, "").Configured() || !New([]string{"x://y"}, "").Configured() {
 		t.Error("Configured() should follow whether URLs are set")
+	}
+}
+
+func TestBuildFinishedMessage(t *testing.T) {
+	assassin := state.FinishedBook{Title: "Royal Assassin", Slug: "royal-assassin"}
+	emma := state.FinishedBook{Title: "Emma", Slug: "emma"}
+	tests := []struct {
+		name  string
+		books []state.FinishedBook
+		want  string
+	}{
+		{"one", []state.FinishedBook{assassin}, "You finished Royal Assassin. Rate it: https://hardcover.app/books/royal-assassin/reviews/edit"},
+		{"several", []state.FinishedBook{assassin, emma}, "You finished 2 books. Rate them:\n" +
+			"Royal Assassin: https://hardcover.app/books/royal-assassin/reviews/edit\nEmma: https://hardcover.app/books/emma/reviews/edit"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := buildFinishedMessage(tt.books); got != tt.want {
+				t.Errorf("buildFinishedMessage() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// One working service is enough; a broken one must not cause repeats.
+func TestNotifier_NotifyFinished(t *testing.T) {
+	books := []state.FinishedBook{{Title: "Emma", Slug: "emma"}}
+	tests := []struct {
+		name    string
+		urls    []string
+		books   []state.FinishedBook
+		wantErr bool
+	}{
+		{"no URLs", nil, books, false},
+		{"no books", []string{"bogus://x"}, nil, false},
+		{"works", []string{"logger://"}, books, false},
+		{"broken first, working second", []string{"bogus://x", "logger://"}, books, false},
+		{"working first, broken second", []string{"logger://", "bogus://x"}, books, false},
+		{"all broken", []string{"bogus://x", "bogus://y"}, books, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := New(tt.urls, "").NotifyFinished(context.Background(), tt.books); (err != nil) != tt.wantErr {
+				t.Errorf("NotifyFinished() error = %v, wantErr %v", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+// A send that reached a service counts as an attempt; a URL no sender can
+// be made from does not.
+func TestNotifier_NotifyFinished_Attempted(t *testing.T) {
+	books := []state.FinishedBook{{Title: "Emma", Slug: "emma"}}
+	for u, want := range map[string]bool{
+		"bogus://x": false,
+		"gotify://127.0.0.1:1/AzyoeNS.D4iJLVa?disabletls=yes": true, // nothing listens there
+	} {
+		attempted, err := New([]string{u}, "").NotifyFinished(context.Background(), books)
+		if err == nil || attempted != want {
+			t.Errorf("%s: attempted = %v, error = %v; want %v and an error", u, attempted, err, want)
+		}
+		if err != nil && strings.Contains(err.Error(), "AzyoeNS") {
+			t.Errorf("error leaks the token: %v", err)
+		}
+	}
+}
+
+func TestRedact(t *testing.T) {
+	inner := errors.New("connection refused")
+	post := &url.Error{Op: "Post", URL: "https://example.com/hook/SECRET", Err: inner}
+	for name, err := range map[string]error{
+		"url.Error": post,
+		"wrapped":   fmt.Errorf("send: %w", post),
+		"flattened": fmt.Errorf("failed to send: %s", post), // several shoutrrr services do this
+	} {
+		got := redact(err).Error()
+		if strings.Contains(got, "SECRET") || !strings.Contains(got, "connection refused") {
+			t.Errorf("%s: redact() = %q", name, got)
+		}
+	}
+	if redact(nil) != nil {
+		t.Error("redact(nil) should be nil")
 	}
 }

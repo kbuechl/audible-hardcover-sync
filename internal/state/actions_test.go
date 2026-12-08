@@ -15,6 +15,7 @@ func TestRecordAction_RoundTrip(t *testing.T) {
 		{"all fields", SyncAction{
 			ASIN: "A1", Kind: ActionPromoted, UserBookID: 11, ReadID: 22, PrevStatusID: 1,
 			PriorReadIDs: []int64{5, 6}, CreatedReadIDs: []int64{7, 8}, Rating: &rating,
+			PrevEditionID: 7, SetEditionID: 42,
 			At: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
 		}},
 		{"nil rating and empty id lists", SyncAction{

@@ -57,16 +57,16 @@ CREATE TABLE IF NOT EXISTS sync_state (
 // addColumn upgrades databases created before a column existed. CREATE
 // TABLE IF NOT EXISTS leaves an existing table untouched, so new columns
 // have to be added separately when missing.
-func addColumn(db *sql.DB, name, ddl string) error {
+func addColumn(db *sql.DB, table, name, ddl string) error {
 	var n int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('sync_state') WHERE name = ?`, name).Scan(&n); err != nil {
-		return fmt.Errorf("inspect sync_state columns: %w", err)
+	if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?`, table, name).Scan(&n); err != nil {
+		return fmt.Errorf("inspect %s columns: %w", table, err)
 	}
 	if n > 0 {
 		return nil
 	}
-	if _, err := db.Exec(`ALTER TABLE sync_state ADD COLUMN ` + ddl); err != nil {
-		return fmt.Errorf("add %s column: %w", name, err)
+	if _, err := db.Exec(`ALTER TABLE ` + table + ` ADD COLUMN ` + name + ` ` + ddl); err != nil {
+		return fmt.Errorf("add %s.%s column: %w", table, name, err)
 	}
 	return nil
 }
@@ -87,11 +87,13 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("apply schema: %w", err)
 	}
-	for name, ddl := range map[string]string{
-		"cover_url":        `cover_url TEXT NOT NULL DEFAULT ''`,
-		"relisten_read_id": `relisten_read_id INTEGER`,
+	for _, c := range []struct{ table, name, ddl string }{
+		{"sync_state", "cover_url", `TEXT NOT NULL DEFAULT ''`},
+		{"sync_state", "relisten_read_id", `INTEGER`},
+		{"sync_actions", "prev_edition_id", `INTEGER NOT NULL DEFAULT 0`},
+		{"sync_actions", "set_edition_id", `INTEGER NOT NULL DEFAULT 0`},
 	} {
-		if err := addColumn(db, name, ddl); err != nil {
+		if err := addColumn(db, c.table, c.name, c.ddl); err != nil {
 			db.Close()
 			return nil, err
 		}

@@ -67,12 +67,24 @@ type fakeHardcover struct {
 	// instead of adding one, as Hardcover did live on 2026-11-08.
 	finishInPlace  bool
 	statusResponse []int64 // reads the in-place move to Read returns
+
+	finishedReads map[int64]bool                    // reads in existingReads that have a finish date
+	readLength    map[int64]hardcover.EditionLength // read id → length of its own edition, when not the entry's
+	slug          string                            // book slug in mutation responses
+	editions      map[int64]hardcover.EditionLength // edition id → length
+	entryEdition  map[int64]int64                   // user_book id → edition a write set
+	audioEdition  map[int64]int64                   // bookID → edition_id returned by FindAudioEdition
+	audioErr      error                             // returned by FindAudioEdition when set
+	pages         map[int64]int                     // user_book id → progress_pages set by SetReadProgress
+	readPages     map[int64]int                     // read id → progress_pages set by UpdateReadProgress
 }
 
 type fakeRead struct {
 	userBookID      int64
 	startedAt       time.Time
 	progressSeconds int
+	progressPages   int
+	percent         float64
 	finishedAt      *time.Time
 }
 
@@ -93,6 +105,12 @@ func newFakeHardcover() *fakeHardcover {
 		progressReads:      map[int64]int64{},
 		nextProgressReadID: 7000,
 		readProgress:       map[int64]int{},
+		editions:           map[int64]hardcover.EditionLength{},
+		entryEdition:       map[int64]int64{},
+		audioEdition:       map[int64]int64{},
+		pages:              map[int64]int{},
+		readPages:          map[int64]int{},
+		finishedReads:      map[int64]bool{},
 	}
 }
 
@@ -118,21 +136,32 @@ func (f *fakeHardcover) SearchBooks(ctx context.Context, query string, perPage i
 	return f.searchResults[query], nil
 }
 
+// FetchUserBooks adds the open reads in f.reads to those seeded on the entry.
 func (f *fakeHardcover) FetchUserBooks(ctx context.Context) (map[int64]hardcover.UserBook, error) {
+	out := make(map[int64]hardcover.UserBook, len(f.userBooks))
 	for bookID, ub := range f.userBooks {
-		ub.OpenReadIDs = nil
+		ub.OpenReads = slices.Clone(ub.OpenReads)
 		for id, r := range f.reads {
 			if r.userBookID == ub.ID && r.finishedAt == nil {
-				ub.OpenReadIDs = append(ub.OpenReadIDs, id)
+				ub.OpenReads = append(ub.OpenReads, f.read(id, ub.ID))
 			}
 		}
-		f.userBooks[bookID] = ub
-	}
-	out := make(map[int64]hardcover.UserBook, len(f.userBooks))
-	for k, v := range f.userBooks {
-		out[k] = v
+		out[bookID] = ub
 	}
 	return out, nil
+}
+
+// read is a read of userBookID as Hardcover returns it.
+func (f *fakeHardcover) read(id, userBookID int64) hardcover.Read {
+	r := hardcover.Read{ID: id, Finished: f.finishedReads[id], Length: f.entryLength(userBookID)}
+	if l, ok := f.readLength[id]; ok {
+		r.Length = l
+	}
+	if o, ok := f.reads[id]; ok {
+		r.Finished = o.finishedAt != nil
+		r.Progress = hardcover.ReadProgress{Seconds: o.progressSeconds, Pages: o.progressPages, Percent: o.percent}
+	}
+	return r
 }
 
 func (f *fakeHardcover) FindDefaultEdition(ctx context.Context, bookID int64) (*int64, error) {
@@ -142,31 +171,74 @@ func (f *fakeHardcover) FindDefaultEdition(ctx context.Context, bookID int64) (*
 	return nil, nil // tests don't need edition resolution
 }
 
-func (f *fakeHardcover) InsertUserBook(ctx context.Context, bookID int64, statusID int, rating *int, userDate *time.Time, editionID *int64) (int64, []int64, error) {
+func (f *fakeHardcover) FindAudioEdition(ctx context.Context, bookID int64) (*int64, error) {
+	if ed, ok := f.audioEdition[bookID]; ok && f.audioErr == nil {
+		return int64Ptr(ed), nil
+	}
+	return nil, f.audioErr
+}
+
+func (f *fakeHardcover) InsertUserBook(ctx context.Context, bookID int64, statusID int, rating *int, userDate *time.Time, editionID *int64) (hardcover.Entry, error) {
 	if f.upsertErr != nil {
-		return 0, nil, f.upsertErr
+		return hardcover.Entry{}, f.upsertErr
 	}
 	f.inserted[bookID] = upsertCall{statusID: statusID, rating: rating, userDate: userDate, editionID: editionID}
 	f.nextUserBookID++
+	if editionID != nil {
+		f.entryEdition[f.nextUserBookID] = *editionID
+	}
 	if f.addsRead(f.nextUserBookID, statusID) {
 		f.nextReadID++
 		f.existingReads[f.nextUserBookID] = []int64{f.nextReadID}
 		f.markLate(f.nextReadID)
 	}
-	return f.nextUserBookID, slices.Clone(f.existingReads[f.nextUserBookID]), nil
+	return f.entry(f.nextUserBookID, f.existingReads[f.nextUserBookID]), nil
 }
 
-func (f *fakeHardcover) SetReadProgress(ctx context.Context, userBookID int64, percent float64, fallbackSeconds int) error {
-	if f.progressErr != nil {
-		return f.progressErr
+// entryLength is the length of a user_book's current edition.
+func (f *fakeHardcover) entryLength(userBookID int64) hardcover.EditionLength {
+	if id, ok := f.entryEdition[userBookID]; ok {
+		return f.editions[id]
 	}
-	f.progress[userBookID] = fallbackSeconds
-	// Like Hardcover, the first progress on a book without reads adds one.
-	if _, ok := f.progressReads[userBookID]; !ok && len(f.existingReads[userBookID]) == 0 {
+	for _, ub := range f.userBooks {
+		if ub.ID == userBookID {
+			return ub.Length()
+		}
+	}
+	return hardcover.EditionLength{}
+}
+
+// dropped reports whether Hardcover accepts p for the entry but stores
+// nothing: seconds on a print edition (live on 2026-12-07).
+func (f *fakeHardcover) dropped(userBookID int64, p hardcover.Progress) bool {
+	l := f.entryLength(userBookID)
+	return !p.InPages && l.AudioSeconds == 0 && l.Pages > 0
+}
+
+// SetReadProgress mirrors the real client: it converts the percent itself
+// and sends nothing when there is no progress to set.
+func (f *fakeHardcover) SetReadProgress(ctx context.Context, userBookID int64, percent float64, runtimeSeconds int) (bool, error) {
+	if f.progressErr != nil {
+		return false, f.progressErr
+	}
+	p := f.entryLength(userBookID).ProgressAt(percent, runtimeSeconds)
+	// Like the real client, only reads that are all finished get nothing.
+	ids, _ := f.ReadIDs(ctx, userBookID)
+	if p.Amount == 0 || len(ids) > 0 && !slices.ContainsFunc(ids, func(id int64) bool { return !f.finishedReads[id] }) {
+		return false, nil
+	}
+	if p.InPages {
+		f.pages[userBookID] = p.Amount
+	} else {
+		f.progress[userBookID] = p.Amount
+	}
+	// Like Hardcover, the first progress on a book without listed reads adds
+	// one, even when a just-added read is only missing from the listing.
+	if len(ids) == 0 {
 		f.nextProgressReadID++
 		f.progressReads[userBookID] = f.nextProgressReadID
 	}
-	return nil
+	return true, nil
 }
 
 func (f *fakeHardcover) ReadIDs(ctx context.Context, userBookID int64) ([]int64, error) {
@@ -187,27 +259,57 @@ func (f *fakeHardcover) ReadIDs(ctx context.Context, userBookID int64) ([]int64,
 
 // StartRead mirrors the real client's dedupe: an open read on the same
 // user_book started on or after startedAt is adopted instead of inserting.
-func (f *fakeHardcover) StartRead(ctx context.Context, userBookID int64, startedAt time.Time, progressSeconds int) (int64, error) {
+func (f *fakeHardcover) StartRead(ctx context.Context, userBookID int64, startedAt time.Time, p hardcover.Progress) (int64, error) {
 	for id, r := range f.reads {
 		if r.userBookID == userBookID && r.finishedAt == nil && !r.startedAt.Before(startedAt.Truncate(24*time.Hour)) {
 			return id, nil
 		}
 	}
 	f.nextReadID++
-	f.reads[f.nextReadID] = &fakeRead{userBookID: userBookID, startedAt: startedAt, progressSeconds: progressSeconds}
+	f.reads[f.nextReadID] = &fakeRead{userBookID: userBookID, startedAt: startedAt}
+	f.store(f.nextReadID, userBookID, p)
 	return f.nextReadID, nil
 }
 
-func (f *fakeHardcover) UpdateReadProgress(ctx context.Context, readID int64, progressSeconds int) error {
+func (f *fakeHardcover) UpdateReadProgress(ctx context.Context, readID int64, p hardcover.Progress) error {
 	if f.progressErr != nil {
 		return f.progressErr
 	}
 	if r, ok := f.reads[readID]; ok {
-		r.progressSeconds = progressSeconds
+		f.store(readID, r.userBookID, p)
 		return nil
 	}
-	f.readProgress[readID] = progressSeconds
+	for userBookID, ids := range f.existingReads {
+		if slices.Contains(ids, readID) {
+			f.store(readID, userBookID, p)
+		}
+	}
 	return nil
+}
+
+// store records p on a read of userBookID, the way Hardcover keeps it.
+func (f *fakeHardcover) store(readID, userBookID int64, p hardcover.Progress) {
+	r, opened := f.reads[readID]
+	switch {
+	case f.dropped(userBookID, p):
+	case opened && p.InPages:
+		r.progressPages = p.Amount
+	case opened:
+		r.progressSeconds = p.Amount
+	case p.InPages:
+		f.readPages[readID] = p.Amount
+	default:
+		f.readProgress[readID] = p.Amount
+	}
+}
+
+// entry is a mutation's response for userBookID holding reads.
+func (f *fakeHardcover) entry(userBookID int64, reads []int64) hardcover.Entry {
+	e := hardcover.Entry{ID: userBookID, Slug: f.slug}
+	for _, id := range reads {
+		e.Reads = append(e.Reads, f.read(id, userBookID))
+	}
+	return e
 }
 
 func (f *fakeHardcover) ClearReadFinishDate(ctx context.Context, readID int64) error {
@@ -220,20 +322,23 @@ func (f *fakeHardcover) FinishRead(ctx context.Context, readID int64, finishedAt
 	return nil
 }
 
-func (f *fakeHardcover) UpdateUserBookStatus(ctx context.Context, userBookID int64, statusID int, rating *int, userDate *time.Time) ([]int64, error) {
+func (f *fakeHardcover) UpdateUserBookStatus(ctx context.Context, userBookID int64, statusID int, rating *int, userDate *time.Time, editionID *int64) (hardcover.Entry, error) {
 	if f.upsertErr != nil {
-		return nil, f.upsertErr
+		return hardcover.Entry{}, f.upsertErr
 	}
-	f.statusUpdates[userBookID] = upsertCall{statusID: statusID, rating: rating, userDate: userDate}
+	f.statusUpdates[userBookID] = upsertCall{statusID: statusID, rating: rating, userDate: userDate, editionID: editionID}
+	if editionID != nil {
+		f.entryEdition[userBookID] = *editionID
+	}
 	if f.finishInPlace && statusID == hardcover.StatusRead {
-		return slices.Clone(f.statusResponse), nil
+		return f.entry(userBookID, f.statusResponse), nil
 	}
 	if f.addsRead(userBookID, statusID) {
 		f.nextReadID++
 		f.existingReads[userBookID] = append(f.existingReads[userBookID], f.nextReadID)
 		f.markLate(f.nextReadID)
 	}
-	return slices.Clone(f.existingReads[userBookID]), nil
+	return f.entry(userBookID, f.existingReads[userBookID]), nil
 }
 
 // addsRead reports whether moving userBookID to statusID adds a read, as
@@ -258,7 +363,18 @@ func (f *fakeHardcover) ClearFinishDate(ctx context.Context, userBookID int64) e
 }
 
 type fakeNotifier struct {
-	notified []state.BookState
+	notified     []state.BookState
+	finished     []state.FinishedBook
+	finishedErr  error
+	notAttempted bool // finishedErr came before anything was sent
+}
+
+func (f *fakeNotifier) NotifyFinished(ctx context.Context, books []state.FinishedBook) (bool, error) {
+	if f.finishedErr != nil {
+		return !f.notAttempted, f.finishedErr
+	}
+	f.finished = append(f.finished, books...)
+	return true, nil
 }
 
 func (f *fakeNotifier) NotifyUnmatched(ctx context.Context, items []state.BookState) error {
@@ -857,14 +973,14 @@ func TestRun_Progress(t *testing.T) {
 		{
 			name:         "existing currently-reading book moves forward",
 			item:         inProgress(56),
-			existing:     &hardcover.UserBook{ID: 200, BookID: 777, StatusID: hardcover.StatusCurrentlyReading, ProgressSeconds: 1000},
+			existing:     &hardcover.UserBook{ID: 200, BookID: 777, StatusID: hardcover.StatusCurrentlyReading, OpenReads: []hardcover.Read{{ID: 450, Progress: hardcover.ReadProgress{Seconds: 1000}}}},
 			wantProgress: map[int64]int{200: 5600},
 			wantResult:   Result{Synced: 1},
 		},
 		{
 			name:         "existing progress further along is never lowered",
 			item:         inProgress(56),
-			existing:     &hardcover.UserBook{ID: 200, BookID: 777, StatusID: hardcover.StatusCurrentlyReading, ProgressSeconds: 9000},
+			existing:     &hardcover.UserBook{ID: 200, BookID: 777, StatusID: hardcover.StatusCurrentlyReading, OpenReads: []hardcover.Read{{ID: 450, Progress: hardcover.ReadProgress{Seconds: 9000}}}},
 			wantProgress: map[int64]int{},
 			wantResult:   Result{Unchanged: 1},
 		},
@@ -892,7 +1008,7 @@ func TestRun_Progress(t *testing.T) {
 		{
 			name:         "same percent as last sync is skipped",
 			item:         inProgress(56),
-			existing:     &hardcover.UserBook{ID: 200, BookID: 777, StatusID: hardcover.StatusCurrentlyReading, ProgressSeconds: 1000},
+			existing:     &hardcover.UserBook{ID: 200, BookID: 777, StatusID: hardcover.StatusCurrentlyReading, OpenReads: []hardcover.Read{{ID: 450, Progress: hardcover.ReadProgress{Seconds: 1000}}}},
 			prior:        &state.BookState{ASIN: "A1", Status: state.StatusInProgress, PercentComplete: 56, HardcoverBookID: int64Ptr(777)},
 			wantProgress: map[int64]int{},
 			wantResult:   Result{Unchanged: 1},
@@ -900,14 +1016,14 @@ func TestRun_Progress(t *testing.T) {
 		{
 			name:         "forward check uses Hardcover edition length",
 			item:         inProgress(56),
-			existing:     &hardcover.UserBook{ID: 200, BookID: 777, StatusID: hardcover.StatusCurrentlyReading, ProgressSeconds: 6000, AudioSeconds: 20000},
-			wantProgress: map[int64]int{200: 5600}, // 56% of 20000 = 11200 > 6000
+			existing:     &hardcover.UserBook{ID: 200, BookID: 777, StatusID: hardcover.StatusCurrentlyReading, OpenReads: []hardcover.Read{{ID: 450, Progress: hardcover.ReadProgress{Seconds: 6000}, Length: hardcover.EditionLength{AudioSeconds: 20000}}}, AudioSeconds: 20000},
+			wantProgress: map[int64]int{200: 11200}, // 56% of 20000
 			wantResult:   Result{Synced: 1},
 		},
 		{
 			name:         "higher percent than last sync is pushed",
 			item:         inProgress(70),
-			existing:     &hardcover.UserBook{ID: 200, BookID: 777, StatusID: hardcover.StatusCurrentlyReading, ProgressSeconds: 5600},
+			existing:     &hardcover.UserBook{ID: 200, BookID: 777, StatusID: hardcover.StatusCurrentlyReading, OpenReads: []hardcover.Read{{ID: 450, Progress: hardcover.ReadProgress{Seconds: 5600}}}},
 			prior:        &state.BookState{ASIN: "A1", Status: state.StatusInProgress, PercentComplete: 56, HardcoverBookID: int64Ptr(777)},
 			wantProgress: map[int64]int{200: 7000},
 			wantResult:   Result{Synced: 1},

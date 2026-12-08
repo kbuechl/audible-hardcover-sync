@@ -28,7 +28,11 @@ type SyncAction struct {
 	PriorReadIDs   []int64 // read ids present before the write
 	CreatedReadIDs []int64 // read ids the write created
 	Rating         *int    // rating the app sent (inserted/promoted only)
-	At             time.Time
+	// SetEditionID is the audiobook edition a promotion switched the entry
+	// to, and PrevEditionID the one it had before; 0 when there is none.
+	SetEditionID  int64
+	PrevEditionID int64
+	At            time.Time
 }
 
 // actionsSchema lives apart from sync_state so ResetSync keeps the log.
@@ -43,7 +47,9 @@ CREATE TABLE IF NOT EXISTS sync_actions (
     prior_read_ids TEXT NOT NULL DEFAULT 'null',
     created_read_ids TEXT NOT NULL DEFAULT 'null',
     rating INTEGER,
-    at TEXT NOT NULL
+    at TEXT NOT NULL,
+    prev_edition_id INTEGER NOT NULL DEFAULT 0,
+    set_edition_id INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_sync_actions_asin ON sync_actions (asin);`
 
@@ -67,10 +73,11 @@ func (s *Store) RecordAction(a SyncAction) error {
 	}
 	_, err = s.db.Exec(`
 		INSERT INTO sync_actions
-			(asin, kind, user_book_id, read_id, prev_status_id, prior_read_ids, created_read_ids, rating, at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			(asin, kind, user_book_id, read_id, prev_status_id, prior_read_ids, created_read_ids, rating, at,
+			 prev_edition_id, set_edition_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		a.ASIN, string(a.Kind), a.UserBookID, a.ReadID, a.PrevStatusID, string(prior), string(created),
-		rating, at.UTC().Format(time.RFC3339Nano))
+		rating, at.UTC().Format(time.RFC3339Nano), a.PrevEditionID, a.SetEditionID)
 	if err != nil {
 		return fmt.Errorf("record action for %q: %w", a.ASIN, err)
 	}
@@ -81,7 +88,8 @@ func (s *Store) RecordAction(a SyncAction) error {
 // which is the replay order Remove needs (At is informational only).
 func (s *Store) Actions(asin string) ([]SyncAction, error) {
 	rows, err := s.db.Query(`
-		SELECT id, asin, kind, user_book_id, read_id, prev_status_id, prior_read_ids, created_read_ids, rating, at
+		SELECT id, asin, kind, user_book_id, read_id, prev_status_id, prior_read_ids, created_read_ids, rating, at,
+			prev_edition_id, set_edition_id
 		FROM sync_actions WHERE asin = ? ORDER BY id`, asin)
 	if err != nil {
 		return nil, fmt.Errorf("list actions for %q: %w", asin, err)
@@ -94,7 +102,7 @@ func (s *Store) Actions(asin string) ([]SyncAction, error) {
 		var prior, created, at string
 		var rating sql.NullInt64
 		if err := rows.Scan(&a.ID, &a.ASIN, &a.Kind, &a.UserBookID, &a.ReadID, &a.PrevStatusID,
-			&prior, &created, &rating, &at); err != nil {
+			&prior, &created, &rating, &at, &a.PrevEditionID, &a.SetEditionID); err != nil {
 			return nil, fmt.Errorf("list actions for %q: scan row: %w", asin, err)
 		}
 		if err := json.Unmarshal([]byte(prior), &a.PriorReadIDs); err != nil {

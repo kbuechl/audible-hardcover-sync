@@ -223,7 +223,28 @@ func TestPreferences_SyncModeAndReviewNotify(t *testing.T) {
 	}
 }
 
+func TestPreferences_FinishedNotify(t *testing.T) {
+	a := newTestApp(t, nil)
+	if p, err := a.Preferences(); err != nil || p.FinishedNotify != "on" {
+		t.Fatalf("default = %+v, %v; want on", p, err)
+	}
+	for in, want := range map[string]string{"on": "on", "off": "off", "": "on"} {
+		if err := a.SavePreferences(state.Preferences{SyncInterval: "30m", MatchConfidence: "strict", FinishedNotify: in}); err != nil {
+			t.Fatalf("save %q: %v", in, err)
+		}
+		if got, _ := a.Preferences(); got.FinishedNotify != want {
+			t.Errorf("saved %q, got %q, want %q", in, got.FinishedNotify, want)
+		}
+	}
+	err := a.SavePreferences(state.Preferences{SyncInterval: "30m", MatchConfidence: "strict", FinishedNotify: "bogus"})
+	if err == nil || !strings.Contains(err.Error(), "isn't one of the offered choices") {
+		t.Errorf("bogus value error = %v", err)
+	}
+}
+
 type countingNotifier struct{ review []int }
+
+func (n *countingNotifier) NotifyFinished(context.Context, []state.FinishedBook) (bool, error) { return true, nil }
 
 func (n *countingNotifier) NotifyUnmatched(context.Context, []state.BookState) error { return nil }
 func (n *countingNotifier) Configured() bool                                         { return true }

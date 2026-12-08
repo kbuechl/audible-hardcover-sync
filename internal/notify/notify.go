@@ -1,10 +1,12 @@
-// Package notify sends unmatched-book alerts to external notification
-// services (Slack, Discord, email, etc.) via shoutrrr.
+// Package notify sends unmatched-book, review and finished-book messages
+// to external notification services (Slack, Discord, email, etc.) via shoutrrr.
 package notify
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 
 	"github.com/containrrr/shoutrrr"
@@ -39,13 +41,13 @@ func (n *Notifier) NotifyUnmatched(ctx context.Context, items []state.BookState)
 
 	sender, err := shoutrrr.CreateSender(n.urls...)
 	if err != nil {
-		return fmt.Errorf("create notification sender: %w", err)
+		return fmt.Errorf("create notification sender: %w", redact(err))
 	}
 
 	msg := buildMessage(items, n.publicURL)
 	for _, sendErr := range sender.Send(msg, nil) {
 		if sendErr != nil {
-			return fmt.Errorf("send notification: %w", sendErr)
+			return fmt.Errorf("send notification: %w", redact(sendErr))
 		}
 	}
 	return nil
@@ -60,14 +62,58 @@ func (n *Notifier) NotifyReview(ctx context.Context, count int) error {
 	}
 	sender, err := shoutrrr.CreateSender(n.urls...)
 	if err != nil {
-		return fmt.Errorf("create notification sender: %w", err)
+		return fmt.Errorf("create notification sender: %w", redact(err))
 	}
 	for _, sendErr := range sender.Send(buildReviewMessage(count, n.publicURL), nil) {
 		if sendErr != nil {
-			return fmt.Errorf("send notification: %w", sendErr)
+			return fmt.Errorf("send notification: %w", redact(sendErr))
 		}
 	}
 	return nil
+}
+
+// NotifyFinished sends one message asking the user to rate the books they
+// finished. Each service is tried on its own, and one accepting it counts
+// as sent (the others are logged), so a broken service can't cause the
+// message to repeat. attempted reports whether any service was actually
+// sent the message. It is a no-op without notification URLs or books.
+func (n *Notifier) NotifyFinished(ctx context.Context, books []state.FinishedBook) (attempted bool, err error) {
+	if len(n.urls) == 0 || len(books) == 0 {
+		return false, nil
+	}
+	msg := buildFinishedMessage(books)
+	var failed []error
+	for _, u := range n.urls {
+		sent, err := send(u, msg)
+		attempted = attempted || sent
+		if err != nil {
+			failed = append(failed, fmt.Errorf("%s: %w", Mask(u), err))
+		}
+	}
+	err = errors.Join(failed...)
+	if len(failed) == len(n.urls) {
+		return attempted, fmt.Errorf("send notification: %w", err)
+	}
+	if err != nil {
+		slog.Error("send finished message to some services", "error", err)
+	}
+	return attempted, nil
+}
+
+// reviewURL is the Hardcover page where the user rates and reviews a book.
+func reviewURL(slug string) string {
+	return "https://hardcover.app/books/" + slug + "/reviews/edit"
+}
+
+func buildFinishedMessage(books []state.FinishedBook) string {
+	if len(books) == 1 {
+		return fmt.Sprintf("You finished %s. Rate it: %s", books[0].Title, reviewURL(books[0].Slug))
+	}
+	lines := []string{fmt.Sprintf("You finished %d books. Rate them:", len(books))}
+	for _, b := range books {
+		lines = append(lines, b.Title+": "+reviewURL(b.Slug))
+	}
+	return strings.Join(lines, "\n")
 }
 
 func buildReviewMessage(count int, publicURL string) string {

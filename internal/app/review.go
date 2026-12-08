@@ -136,7 +136,7 @@ type hardcoverRemover interface {
 	UserBookDetails(ctx context.Context, userBookID int64) (*hardcover.UserBookDetails, error)
 	DeleteUserBook(ctx context.Context, userBookID int64) error
 	DeleteRead(ctx context.Context, readID int64) error
-	UpdateUserBookStatus(ctx context.Context, userBookID int64, statusID int, rating *int, userDate *time.Time) ([]int64, error)
+	UpdateUserBookStatus(ctx context.Context, userBookID int64, statusID int, rating *int, userDate *time.Time, editionID *int64) (hardcover.Entry, error)
 	ClearReadFinishDate(ctx context.Context, readID int64) error
 }
 
@@ -290,6 +290,17 @@ func statusName(statusID int) string {
 	return "Want to Read"
 }
 
+// editionToRestore is the edition the entry had before the promotion act
+// switched it to the audiobook. It is nil, leaving the edition as it is,
+// when nothing was switched, there was none before, or the user has picked
+// another edition since.
+func editionToRestore(act state.SyncAction, d *hardcover.UserBookDetails) *int64 {
+	if act.SetEditionID == 0 || act.PrevEditionID == 0 || d.EditionID == nil || *d.EditionID != act.SetEditionID {
+		return nil
+	}
+	return &act.PrevEditionID
+}
+
 // undo reverses one logged write.
 func undo(ctx context.Context, hc hardcoverRemover, act state.SyncAction) error {
 	switch act.Kind {
@@ -308,7 +319,7 @@ func undo(ctx context.Context, hc hardcoverRemover, act state.SyncAction) error 
 		if err != nil || d == nil {
 			return err // nil, nil: the entry is gone, nothing to move back
 		}
-		if _, err := hc.UpdateUserBookStatus(ctx, act.UserBookID, act.PrevStatusID, nil, nil); err != nil {
+		if _, err := hc.UpdateUserBookStatus(ctx, act.UserBookID, act.PrevStatusID, nil, nil, editionToRestore(act, d)); err != nil {
 			return err
 		}
 		// The move finished the user's open read in place: reopen it.
