@@ -152,9 +152,9 @@ func TestBuildFinishedMessage(t *testing.T) {
 		books []state.FinishedBook
 		want  string
 	}{
-		{"one", []state.FinishedBook{assassin}, "You finished Royal Assassin. Rate it: https://hardcover.app/books/royal-assassin"},
+		{"one", []state.FinishedBook{assassin}, "You finished Royal Assassin. Rate it: https://hardcover.app/books/royal-assassin/reviews/edit"},
 		{"several", []state.FinishedBook{assassin, emma}, "You finished 2 books. Rate them:\n" +
-			"Royal Assassin: https://hardcover.app/books/royal-assassin\nEmma: https://hardcover.app/books/emma"},
+			"Royal Assassin: https://hardcover.app/books/royal-assassin/reviews/edit\nEmma: https://hardcover.app/books/emma/reviews/edit"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

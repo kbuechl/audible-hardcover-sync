@@ -100,15 +100,18 @@ func (n *Notifier) NotifyFinished(ctx context.Context, books []state.FinishedBoo
 	return attempted, nil
 }
 
-const bookURL = "https://hardcover.app/books/"
+// reviewURL is the Hardcover page where the user rates and reviews a book.
+func reviewURL(slug string) string {
+	return "https://hardcover.app/books/" + slug + "/reviews/edit"
+}
 
 func buildFinishedMessage(books []state.FinishedBook) string {
 	if len(books) == 1 {
-		return fmt.Sprintf("You finished %s. Rate it: %s", books[0].Title, bookURL+books[0].Slug)
+		return fmt.Sprintf("You finished %s. Rate it: %s", books[0].Title, reviewURL(books[0].Slug))
 	}
 	lines := []string{fmt.Sprintf("You finished %d books. Rate them:", len(books))}
 	for _, b := range books {
-		lines = append(lines, b.Title+": "+bookURL+b.Slug)
+		lines = append(lines, b.Title+": "+reviewURL(b.Slug))
 	}
 	return strings.Join(lines, "\n")
 }
