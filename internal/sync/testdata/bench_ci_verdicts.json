@@ -1,0 +1,9 @@
+{
+ "ASIN on a second audiobook edition": "right book, wrong edition",
+ "ASIN on the audiobook edition": "correct",
+ "Co-author listed first": "missed",
+ "ISBN on the print edition": "correct",
+ "Identifiers point at different books": "ambiguous accepted",
+ "Only result is the sequel": "wrong book",
+ "Search fails on a book that has no match": "lookup failed"
+}

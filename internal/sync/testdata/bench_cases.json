@@ -1,0 +1,620 @@
+{
+ "about": "Synthetic cases modelled on regression tests and real misses. Catalog rows are invented; replace with a recorded capture for real numbers.",
+ "cases": [
+  {
+   "name": "ASIN on the audiobook edition",
+   "notes": "The easy case: Hardcover's audiobook edition carries the ASIN.",
+   "audible": {
+    "asin": "B08G9PRS1K",
+    "title": "Project Hail Mary",
+    "author": "Andy Weir"
+   },
+   "catalog": {
+    "books": [
+     {
+      "id": 1,
+      "title": "Project Hail Mary",
+      "authors": [
+       "Andy Weir"
+      ],
+      "slug": "project-hail-mary",
+      "default_audio": 11
+     }
+    ],
+    "editions": [
+     {
+      "id": 11,
+      "book_id": 1,
+      "format": "audio",
+      "asin": "B08G9PRS1K",
+      "audio_seconds": 36000
+     },
+     {
+      "id": 12,
+      "book_id": 1,
+      "format": "physical",
+      "isbn_13": "9780593135204",
+      "pages": 400
+     }
+    ],
+    "mappings": [],
+    "search": {}
+   },
+   "expect": {
+    "book": 1,
+    "edition": 11
+   },
+   "ci": true
+  },
+  {
+   "name": "ASIN on a second audiobook edition",
+   "notes": "Two narrations; the ASIN is on the one that isn't the book's default audio edition.",
+   "audible": {
+    "asin": "B0099RKQP2",
+    "title": "The Hobbit",
+    "author": "J.R.R. Tolkien"
+   },
+   "catalog": {
+    "books": [
+     {
+      "id": 2,
+      "title": "The Hobbit",
+      "authors": [
+       "J.R.R. Tolkien"
+      ],
+      "slug": "the-hobbit",
+      "default_audio": 21
+     }
+    ],
+    "editions": [
+     {
+      "id": 21,
+      "book_id": 2,
+      "format": "audio",
+      "asin": "B07MSOTHER",
+      "audio_seconds": 36000
+     },
+     {
+      "id": 22,
+      "book_id": 2,
+      "format": "audio",
+      "asin": "B0099RKQP2",
+      "audio_seconds": 36000
+     }
+    ],
+    "mappings": [],
+    "search": {}
+   },
+   "expect": {
+    "book": 2,
+    "edition": 22
+   },
+   "ci": true
+  },
+  {
+   "name": "ASIN only as an Audible link",
+   "notes": "Hardcover keeps the ASIN in book_mappings, not on the edition; the title differs by a subtitle.",
+   "audible": {
+    "asin": "B08BX5HDKD",
+    "title": "Dungeon Crawler Carl: A LitRPG/Gamelit Adventure",
+    "author": "Matt Dinniman"
+   },
+   "catalog": {
+    "books": [
+     {
+      "id": 3,
+      "title": "Dungeon Crawler Carl",
+      "authors": [
+       "Matt Dinniman"
+      ],
+      "slug": "dungeon-crawler-carl",
+      "default_audio": 31
+     }
+    ],
+    "editions": [
+     {
+      "id": 31,
+      "book_id": 3,
+      "format": "audio",
+      "audio_seconds": 36000
+     }
+    ],
+    "mappings": [
+     {
+      "book_id": 3,
+      "edition_id": 31,
+      "external_id": "B08BX5HDKD:us"
+     }
+    ],
+    "search": {
+     "Dungeon Crawler Carl: A LitRPG/Gamelit Adventure": [
+      3
+     ],
+     "Dungeon Crawler Carl: A LitRPG/Gamelit Adventure Matt Dinniman": [
+      3
+     ]
+    }
+   },
+   "expect": {
+    "book": 3,
+    "edition": 31
+   }
+  },
+  {
+   "name": "ISBN on the print edition",
+   "notes": "Audible lists the print ISBN; the book has an audiobook edition without the ASIN.",
+   "audible": {
+    "asin": "B07B2FB3MS",
+    "title": "Educated",
+    "author": "Tara Westover",
+    "isbn13": "9780399590504"
+   },
+   "catalog": {
+    "books": [
+     {
+      "id": 4,
+      "title": "Educated",
+      "authors": [
+       "Tara Westover"
+      ],
+      "slug": "educated",
+      "default_audio": 42,
+      "default_physical": 41
+     }
+    ],
+    "editions": [
+     {
+      "id": 41,
+      "book_id": 4,
+      "format": "physical",
+      "isbn_13": "9780399590504",
+      "pages": 400
+     },
+     {
+      "id": 42,
+      "book_id": 4,
+      "format": "audio",
+      "audio_seconds": 36000
+     }
+    ],
+    "mappings": [],
+    "search": {}
+   },
+   "expect": {
+    "book": 4,
+    "edition": 42
+   },
+   "ci": true
+  },
+  {
+   "name": "Identifiers point at different books",
+   "notes": "The Audible link and the edition ASIN sit on two different book records (a duplicate). A person should choose.",
+   "audible": {
+    "asin": "B00TWO0001",
+    "title": "The Name of the Wind",
+    "author": "Patrick Rothfuss"
+   },
+   "catalog": {
+    "books": [
+     {
+      "id": 51,
+      "title": "The Name of the Wind",
+      "authors": [
+       "Patrick Rothfuss"
+      ],
+      "slug": "the-name-of-the-wind",
+      "default_audio": 511
+     },
+     {
+      "id": 52,
+      "title": "The Name of the Wind (Kingkiller Chronicle)",
+      "authors": [
+       "Patrick Rothfuss"
+      ],
+      "slug": "the-name-of-the-wind-(kingkiller-chronicle)",
+      "default_audio": 521
+     }
+    ],
+    "editions": [
+     {
+      "id": 511,
+      "book_id": 51,
+      "format": "audio",
+      "asin": "B00TWO0001",
+      "audio_seconds": 36000
+     },
+     {
+      "id": 521,
+      "book_id": 52,
+      "format": "audio",
+      "audio_seconds": 36000
+     }
+    ],
+    "mappings": [
+     {
+      "book_id": 52,
+      "edition_id": 521,
+      "external_id": "B00TWO0001:us"
+     }
+    ],
+    "search": {}
+   },
+   "expect": {
+    "ambiguous": true
+   },
+   "ci": true
+  },
+  {
+   "name": "Only result is the sequel",
+   "notes": "The book isn't on Hardcover; search returns only Dune Messiah.",
+   "audible": {
+    "asin": "B00B7NPRY8",
+    "title": "Dune",
+    "author": "Frank Herbert"
+   },
+   "catalog": {
+    "books": [
+     {
+      "id": 61,
+      "title": "Dune Messiah",
+      "authors": [
+       "Frank Herbert"
+      ],
+      "slug": "dune-messiah",
+      "default_audio": 611
+     }
+    ],
+    "editions": [
+     {
+      "id": 611,
+      "book_id": 61,
+      "format": "audio",
+      "audio_seconds": 36000
+     }
+    ],
+    "mappings": [],
+    "search": {
+     "Dune": [
+      61
+     ],
+     "Dune Frank Herbert": [
+      61
+     ]
+    }
+   },
+   "expect": {
+    "no_match": true
+   },
+   "ci": true
+  },
+  {
+   "name": "Only result is another book in the series",
+   "notes": "Same series prefix, different subtitle.",
+   "audible": {
+    "asin": "B002UZJGYY",
+    "title": "Mistborn: The Well of Ascension",
+    "author": "Brandon Sanderson"
+   },
+   "catalog": {
+    "books": [
+     {
+      "id": 71,
+      "title": "Mistborn: The Final Empire",
+      "authors": [
+       "Brandon Sanderson"
+      ],
+      "slug": "mistborn-the-final-empire",
+      "default_audio": 711
+     }
+    ],
+    "editions": [
+     {
+      "id": 711,
+      "book_id": 71,
+      "format": "audio",
+      "audio_seconds": 36000
+     }
+    ],
+    "mappings": [],
+    "search": {
+     "Mistborn: The Well of Ascension": [
+      71
+     ],
+     "Mistborn: The Well of Ascension Brandon Sanderson": [
+      71
+     ]
+    }
+   },
+   "expect": {
+    "no_match": true
+   }
+  },
+  {
+   "name": "Generic subtitle on Audible",
+   "notes": "Audible adds A Novel; Hardcover doesn't.",
+   "audible": {
+    "asin": "B08XYZPHM1",
+    "title": "Project Hail Mary: A Novel",
+    "author": "Andy Weir"
+   },
+   "catalog": {
+    "books": [
+     {
+      "id": 81,
+      "title": "Project Hail Mary",
+      "authors": [
+       "Andy Weir"
+      ],
+      "slug": "project-hail-mary",
+      "default_audio": 811
+     }
+    ],
+    "editions": [
+     {
+      "id": 811,
+      "book_id": 81,
+      "format": "audio",
+      "audio_seconds": 36000
+     }
+    ],
+    "mappings": [],
+    "search": {
+     "Project Hail Mary: A Novel": [
+      81
+     ],
+     "Project Hail Mary: A Novel Andy Weir": [
+      81
+     ]
+    }
+   },
+   "expect": {
+    "book": 81,
+    "edition": 811
+   }
+  },
+  {
+   "name": "Only result is the graphic novel",
+   "notes": "The novel isn't on Hardcover; search returns only the adaptation.",
+   "audible": {
+    "asin": "B0DUNEGN01",
+    "title": "Dune",
+    "author": "Frank Herbert"
+   },
+   "catalog": {
+    "books": [
+     {
+      "id": 91,
+      "title": "Dune: The Graphic Novel",
+      "authors": [
+       "Frank Herbert"
+      ],
+      "slug": "dune-the-graphic-novel",
+      "default_audio": 911
+     }
+    ],
+    "editions": [
+     {
+      "id": 911,
+      "book_id": 91,
+      "format": "audio",
+      "audio_seconds": 36000
+     }
+    ],
+    "mappings": [],
+    "search": {
+     "Dune": [
+      91
+     ],
+     "Dune Frank Herbert": [
+      91
+     ]
+    }
+   },
+   "expect": {
+    "no_match": true
+   }
+  },
+  {
+   "name": "Co-author listed first",
+   "notes": "Hardcover lists Neil Gaiman first; Audible names Terry Pratchett.",
+   "audible": {
+    "asin": "B000GOODOM",
+    "title": "Good Omens",
+    "author": "Terry Pratchett"
+   },
+   "catalog": {
+    "books": [
+     {
+      "id": 101,
+      "title": "Good Omens",
+      "authors": [
+       "Neil Gaiman",
+       "Terry Pratchett"
+      ],
+      "slug": "good-omens",
+      "default_audio": 1011
+     }
+    ],
+    "editions": [
+     {
+      "id": 1011,
+      "book_id": 101,
+      "format": "audio",
+      "audio_seconds": 36000
+     }
+    ],
+    "mappings": [],
+    "search": {
+     "Good Omens": [
+      101
+     ],
+     "Good Omens Terry Pratchett": [
+      101
+     ]
+    }
+   },
+   "expect": {
+    "book": 101,
+    "edition": 1011
+   },
+   "ci": true
+  },
+  {
+   "name": "Filed under another book",
+   "notes": "Hardcover files this title under an unrelated book record; a person should look.",
+   "audible": {
+    "asin": "B0106GNI6K",
+    "title": "Nazi Hunter: Atlantis",
+    "author": "Brian Brennan"
+   },
+   "catalog": {
+    "books": [
+     {
+      "id": 111,
+      "title": "I Am Cowboy",
+      "authors": [
+       "Brian Brennan"
+      ],
+      "slug": "i-am-cowboy",
+      "default_ebook": 1111,
+      "default_physical": 1112
+     }
+    ],
+    "editions": [
+     {
+      "id": 1111,
+      "book_id": 111,
+      "format": "ebook",
+      "isbn_13": "9780988672529",
+      "pages": 400
+     },
+     {
+      "id": 1112,
+      "book_id": 111,
+      "format": "physical",
+      "pages": 400
+     }
+    ],
+    "mappings": [],
+    "search": {
+     "Nazi Hunter: Atlantis": [
+      111
+     ],
+     "Nazi Hunter: Atlantis Brian Brennan": [
+      111
+     ]
+    }
+   },
+   "expect": {
+    "no_match": true
+   }
+  },
+  {
+   "name": "Common title, two authors",
+   "notes": "Two books called The Martian; the author decides.",
+   "audible": {
+    "asin": "B00EMXBDMA",
+    "title": "The Martian",
+    "author": "Andy Weir"
+   },
+   "catalog": {
+    "books": [
+     {
+      "id": 121,
+      "title": "The Martian",
+      "authors": [
+       "Rex Holden"
+      ],
+      "slug": "the-martian",
+      "default_audio": 1211
+     },
+     {
+      "id": 122,
+      "title": "The Martian",
+      "authors": [
+       "Andy Weir"
+      ],
+      "slug": "the-martian",
+      "default_audio": 1221
+     }
+    ],
+    "editions": [
+     {
+      "id": 1211,
+      "book_id": 121,
+      "format": "audio",
+      "audio_seconds": 36000
+     },
+     {
+      "id": 1221,
+      "book_id": 122,
+      "format": "audio",
+      "audio_seconds": 36000
+     }
+    ],
+    "mappings": [],
+    "search": {
+     "The Martian": [
+      121,
+      122
+     ],
+     "The Martian Andy Weir": [
+      122,
+      121
+     ]
+    }
+   },
+   "expect": {
+    "book": 122,
+    "edition": 1221
+   }
+  },
+  {
+   "name": "Search fails on a book that has no match",
+   "notes": "Injected failure on an expected abstention: an empty match from an error must not score as correctly left for review.",
+   "audible": {
+    "asin": "B00B7NPRY8",
+    "title": "Dune",
+    "author": "Frank Herbert"
+   },
+   "catalog": {
+    "books": [
+     {
+      "id": 61,
+      "title": "Dune Messiah",
+      "authors": [
+       "Frank Herbert"
+      ],
+      "slug": "dune-messiah",
+      "default_audio": 611
+     }
+    ],
+    "editions": [
+     {
+      "id": 611,
+      "book_id": 61,
+      "format": "audio",
+      "audio_seconds": 36000
+     }
+    ],
+    "mappings": [],
+    "search": {
+     "Dune": [
+      61
+     ],
+     "Dune Frank Herbert": [
+      61
+     ]
+    },
+    "fail_on": [
+     "search"
+    ]
+   },
+   "expect": {
+    "no_match": true,
+    "error": true
+   },
+   "ci": true
+  }
+ ]
+}

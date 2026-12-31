@@ -621,3 +621,10 @@ func (c *Client) InsertUserBook(ctx context.Context, bookID int64, statusID int,
 	}
 	return out.InsertUserBook.UserBook.entry(out.InsertUserBook.ID), nil
 }
+
+// WithEndpoint points c at another GraphQL endpoint, such as a local
+// replay of recorded Hardcover answers for the matching benchmark.
+func (c *Client) WithEndpoint(url string) *Client {
+	c.endpoint = url
+	return c
+}
