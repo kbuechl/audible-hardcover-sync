@@ -62,7 +62,8 @@ title-and-author search, and writes the result. See
 > library and change matches that are written to your Hardcover account.
 > Run it on your home network or behind a VPN only. Don't port-forward it,
 > and don't put it behind a public reverse proxy without adding
-> authentication in front of it.
+> authentication in front of it. Changes sent from another website's page
+> in your browser are refused, but that only stops one kind of attack.
 
 ## Requirements
 

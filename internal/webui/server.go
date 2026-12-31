@@ -59,7 +59,11 @@ func (s *Server) Handler() http.Handler {
 		s.registerServiceRoutes(mux)
 	}
 	mux.Handle("/", spaHandler())
-	return mux
+	// The UI has no login, so refuse writes that another site's page sends
+	// from the user's browser: otherwise any page they open could match,
+	// remove or sync books on their Hardcover account. Reads (GET, HEAD)
+	// and non-browser clients without Origin or Sec-Fetch-Site pass.
+	return http.NewCrossOriginProtection().Handler(mux)
 }
 
 type unmatchedBookDTO struct {
