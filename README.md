@@ -164,6 +164,7 @@ optional environment variables, set in `.env` or the service's
 |---|---|---|
 | `HARDCOVER_API_TOKEN` | | Your Hardcover API token, instead of setting it in the UI. When set, the UI can't change it. |
 | `CREDENTIALS_KEY` | | Opt-in: a passphrase that encrypts the saved Audible login and Hardcover token (AES-256-GCM). See [Credentials](#credentials). |
+| `SYNC_START_DATE` | install day | First-sync start date (`YYYY-MM-DD`). A book seen for the first time is written to Hardcover only if it was listened to or finished on or after this date; older books are recorded without a write. Installs that synced before this setting existed keep syncing everything unless it is set. |
 
 Everything the tool saves (`state.db`, `credentials.json` and
 `hardcover-token`) goes in the `/data` volume. To change the web UI's port, change the host side of the

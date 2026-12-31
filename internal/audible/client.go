@@ -30,6 +30,10 @@ type LibraryItem struct {
 	// the book, from Audible's listening_status.finished_at_timestamp.
 	// Nil if the book isn't finished or the timestamp is absent/unparseable.
 	FinishedAt *time.Time
+	// LastListened is when the book was last listened to, from Audible's
+	// last-positions endpoint. FetchLibrary leaves it nil; the sync fills
+	// it in for the books it needs to date. Nil when unknown.
+	LastListened *time.Time
 	// Rating is the user's personal star rating (1-5) from Audible's
 	// provided_review.ratings.overall_rating. Nil if the user hasn't
 	// rated the book on Audible.

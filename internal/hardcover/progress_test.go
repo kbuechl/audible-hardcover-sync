@@ -56,7 +56,7 @@ func TestClient_FetchUserBooks_LatestReadProgress(t *testing.T) {
 
 func TestClient_InsertUserBook_ReturnsID(t *testing.T) {
 	_, c := newTestServer(t, func(query string, vars map[string]any) (any, error) {
-		if !strings.Contains(query, "user_book_reads { id finished_at ") {
+		if !strings.Contains(query, "user_book_reads { id started_at finished_at ") {
 			t.Errorf("insert query = %q, want the entry's reads selected", query)
 		}
 		return map[string]any{"insert_user_book": map[string]any{"id": 4321, "user_book": map[string]any{
@@ -191,5 +191,16 @@ func TestProgress_Ahead(t *testing.T) {
 				t.Errorf("Ahead(%+v) = %v, want %v", tt.stored, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestToReads_StartedAt(t *testing.T) {
+	day, bad := "2026-06-10", "June"
+	reads := toReads([]readJSON{{ID: 1, StartedAt: &day}, {ID: 2, StartedAt: &bad}, {ID: 3}}, EditionLength{})
+	if reads[0].StartedAt == nil || reads[0].StartedAt.Format(dateLayout) != day {
+		t.Errorf("read 1 started %v, want %s", reads[0].StartedAt, day)
+	}
+	if reads[1].StartedAt != nil || reads[2].StartedAt != nil {
+		t.Errorf("reads 2 and 3 started %v and %v, want nil", reads[1].StartedAt, reads[2].StartedAt)
 	}
 }

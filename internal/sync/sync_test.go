@@ -17,6 +17,33 @@ import (
 type fakeAudible struct {
 	items    []audible.LibraryItem
 	fetchErr error
+	// lastListened, when set, makes the fake a LastListener: it answers
+	// with these times, and records the ASINs asked for. ASINs in
+	// unanswered are left out of the answer, as a failed batch would be,
+	// and listenErr is returned with it.
+	lastListened map[string]time.Time
+	unanswered   map[string]bool
+	listenErr    error
+	asked        [][]string
+}
+
+// datedAudible is a fakeAudible that can date books.
+type datedAudible struct{ *fakeAudible }
+
+func (f datedAudible) LastPositions(_ context.Context, asins []string) (map[string]audible.LastPosition, error) {
+	f.asked = append(f.asked, asins)
+	out := map[string]audible.LastPosition{}
+	for _, a := range asins {
+		if f.unanswered[a] {
+			continue
+		}
+		p := audible.LastPosition{Status: "DoesNotExist"}
+		if t, ok := f.lastListened[a]; ok {
+			p = audible.LastPosition{Status: "Exists", LastUpdated: &t}
+		}
+		out[a] = p
+	}
+	return out, f.listenErr
 }
 
 func (f *fakeAudible) FetchLibrary(ctx context.Context) ([]audible.LibraryItem, error) {
@@ -160,6 +187,10 @@ func (f *fakeHardcover) read(id, userBookID int64) hardcover.Read {
 	if o, ok := f.reads[id]; ok {
 		r.Finished = o.finishedAt != nil
 		r.Progress = hardcover.ReadProgress{Seconds: o.progressSeconds, Pages: o.progressPages, Percent: o.percent}
+		if !o.startedAt.IsZero() {
+			day := dayOf(o.startedAt) // Hardcover keeps a start day, not a time
+			r.StartedAt = &day
+		}
 	}
 	return r
 }
@@ -668,13 +699,14 @@ func TestRun(t *testing.T) {
 		{
 			name: "book currently reading on hardcover moves to read when finished",
 			items: []audible.LibraryItem{
-				{ASIN: "A14", ISBN13: "9780641723445", IsFinished: true, PercentComplete: 100},
+				{ASIN: "A14", ISBN13: "9780641723445", IsFinished: true, PercentComplete: 100, FinishedAt: ptrTime("2026-10-01T00:00:00Z")},
 			},
 			byISBN: map[string]int64{"9780641723445": 777},
-			// Book 777 is Currently Reading (2) on Hardcover. Audible
-			// says finished → the entry moves forward to Read (3).
+			// Book 777 is Currently Reading (2) on Hardcover, with a read
+			// started before the finish. Audible says finished → the entry
+			// moves forward to Read (3).
 			userBooks: map[int64]hardcover.UserBook{
-				777: {ID: 500, BookID: 777, StatusID: 2},
+				777: {ID: 500, BookID: 777, StatusID: 2, OpenReads: []hardcover.Read{{ID: 1, StartedAt: ptrTime("2026-09-01T00:00:00Z")}}},
 			},
 			check: func(t *testing.T, store *state.Store, fh *fakeHardcover, fn *fakeNotifier, result Result) {
 				if result.Synced != 1 || fh.statusUpdates[500].statusID != hardcover.StatusRead {
@@ -1223,8 +1255,9 @@ func TestRun_FinishesCurrentlyReading(t *testing.T) {
 	}{
 		{"Currently Reading + finished becomes Read with date, no rating", finished, hardcover.StatusCurrentlyReading,
 			&upsertCall{statusID: hardcover.StatusRead, userDate: finishedAt}, nil, []int64{9001}, Result{Synced: 1}},
-		{"Currently Reading + finished without date clears the new read's date", undated, hardcover.StatusCurrentlyReading,
-			&upsertCall{statusID: hardcover.StatusRead}, []int64{9001}, []int64{9001}, Result{Synced: 1}},
+		// No finish time: which read it closes is unknown, so it is held.
+		{"Currently Reading + finished without date is held", undated, hardcover.StatusCurrentlyReading,
+			nil, nil, nil, Result{Unchanged: 1, Held: 1}},
 		{"Read is untouched", finished, hardcover.StatusRead, nil, nil, nil, Result{Unchanged: 1}},
 		{"Did Not Finish + finished is untouched", finished, hardcover.StatusDidNotFinish, nil, nil, nil, Result{Unchanged: 1}},
 	}
@@ -1234,7 +1267,8 @@ func TestRun_FinishesCurrentlyReading(t *testing.T) {
 			fh.insertRead = true
 			fh.byISBN[isbn] = 777
 			fh.existingReads[200] = []int64{500}
-			fh.userBooks[777] = hardcover.UserBook{ID: 200, BookID: 777, StatusID: tt.statusID, LastReadDate: ptrTime("2025-01-01T00:00:00Z")}
+			fh.userBooks[777] = hardcover.UserBook{ID: 200, BookID: 777, StatusID: tt.statusID, LastReadDate: ptrTime("2025-01-01T00:00:00Z"),
+				OpenReads: []hardcover.Read{{ID: 501, StartedAt: ptrTime("2026-09-01T00:00:00Z")}}}
 			store := newTestStore(t)
 
 			result, err := Run(context.Background(), Deps{Audible: &fakeAudible{items: []audible.LibraryItem{tt.item}}, Hardcover: fh, Store: store, Notifier: &fakeNotifier{}})
@@ -1291,42 +1325,48 @@ func TestRun_PromoteProgressUsesResponseRead(t *testing.T) {
 }
 
 // Which read a move to Read writes to: a read it created, else the entry's
-// open read it finished in place, never a past read the user finished; with
-// neither known, the old by-entry lookup.
+// open read it finished in place, never a past read the user finished. A
+// Currently Reading entry with no open read can't be ordered against the
+// finish, so it is held and nothing is written.
 func TestRun_FinishTargetsTouchedRead(t *testing.T) {
 	const isbn = "9780641723445"
-	undated := audible.LibraryItem{ASIN: "A1", ISBN13: isbn, IsFinished: true, PercentComplete: 98}
+	finished := audible.LibraryItem{ASIN: "A1", ISBN13: isbn, IsFinished: true, PercentComplete: 98, FinishedAt: ptrTime("2026-10-01T00:00:00Z")}
 	tests := []struct {
 		name         string
 		reads        []int64 // reads on the entry before; 400 is a past, dated read
 		open         []int64
-		inPlace      bool
 		readIDsErr   error
-		wantCleared  []int64
-		wantByEntry  []int64
-		wantFinished int64
+		wantFinished int64 // the action's finished-in-place read; -1 for no action
 	}{
-		{"finished in place: open read cleared and recorded", []int64{400, 450}, []int64{450}, true, nil, []int64{450}, nil, 450},
-		{"no new and no open read: no date cleared", []int64{400, 450}, nil, true, nil, nil, nil, 0},
-		{"prior reads unknown and no open read: no date cleared", []int64{400}, nil, true, errors.New("down"), nil, nil, 0},
+		{"finished in place: open read recorded", []int64{400, 450}, []int64{450}, nil, 450},
+		{"no open read: held", []int64{400, 450}, nil, nil, -1},
+		{"prior reads unknown and no open read: held", []int64{400}, nil, errors.New("down"), -1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			fh := newFakeHardcover()
-			fh.finishInPlace = tt.inPlace
+			fh.finishInPlace = true
 			fh.readIDsErr = tt.readIDsErr
 			fh.byISBN[isbn] = 777
+			var open []hardcover.Read
 			for _, id := range tt.open {
 				fh.reads[id] = &fakeRead{userBookID: 200}
+				open = append(open, hardcover.Read{ID: id, StartedAt: ptrTime("2026-09-01T00:00:00Z")})
 			}
 			// existingReads already lists open reads; keep ReadIDs from doubling them.
 			fh.existingReads[200] = slices.DeleteFunc(slices.Clone(tt.reads), func(id int64) bool { return slices.Contains(tt.open, id) })
-			fh.userBooks[777] = hardcover.UserBook{ID: 200, BookID: 777, StatusID: hardcover.StatusCurrentlyReading}
+			fh.userBooks[777] = hardcover.UserBook{ID: 200, BookID: 777, StatusID: hardcover.StatusCurrentlyReading, OpenReads: open}
 			fh.statusResponse = tt.reads
 			store := newTestStore(t)
-			runOnce(t, &fakeAudible{items: []audible.LibraryItem{undated}}, fh, store)
-			if fmt.Sprint(fh.clearedReads) != fmt.Sprint(tt.wantCleared) || fmt.Sprint(fh.clearedDates) != fmt.Sprint(tt.wantByEntry) {
-				t.Errorf("cleared reads %v, by entry %v; want %v, %v", fh.clearedReads, fh.clearedDates, tt.wantCleared, tt.wantByEntry)
+			res := runOnce(t, &fakeAudible{items: []audible.LibraryItem{finished}}, fh, store)
+			if len(fh.clearedReads) != 0 || len(fh.clearedDates) != 0 {
+				t.Errorf("cleared reads %v, by entry %v; want none for a dated finish", fh.clearedReads, fh.clearedDates)
+			}
+			if tt.wantFinished < 0 {
+				if acts, _ := store.Actions("A1"); len(acts) != 0 || res.Held != 1 {
+					t.Errorf("actions = %+v, held %d; want none and held", acts, res.Held)
+				}
+				return
 			}
 			if act := onlyAction(t, store, "A1"); act.ReadID != tt.wantFinished || len(act.CreatedReadIDs) != 0 {
 				t.Errorf("action = %+v, want finished read %d and nothing created", act, tt.wantFinished)
@@ -1344,7 +1384,8 @@ func TestRun_FinishCurrentlyReadingBeatsTrackedRelisten(t *testing.T) {
 	fh.finishInPlace = true
 	fh.byISBN[isbn] = 777
 	fh.reads[450] = &fakeRead{userBookID: 200}
-	fh.userBooks[777] = hardcover.UserBook{ID: 200, BookID: 777, StatusID: hardcover.StatusCurrentlyReading}
+	fh.userBooks[777] = hardcover.UserBook{ID: 200, BookID: 777, StatusID: hardcover.StatusCurrentlyReading,
+		OpenReads: []hardcover.Read{{ID: 450, StartedAt: ptrTime("2026-10-01T00:00:00Z")}}}
 	fh.statusResponse = []int64{450}
 	store := newTestStore(t)
 	relisten := int64(450)
