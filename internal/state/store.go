@@ -3,6 +3,7 @@ package state
 import (
 	"database/sql"
 	"fmt"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -71,10 +72,24 @@ func addColumn(db *sql.DB, table, name, ddl string) error {
 	return nil
 }
 
+// busyTimeout is how long a write waits for another connection's write,
+// such as a sync saving a book while the user marks one Not wanted,
+// instead of failing at once with "database is locked" (SQLITE_BUSY).
+const busyTimeout = "_pragma=busy_timeout(10000)"
+
 func Open(path string) (*Store, error) {
-	db, err := sql.Open("sqlite", path)
+	sep := "?"
+	if strings.Contains(path, "?") {
+		sep = "&"
+	}
+	db, err := sql.Open("sqlite", path+sep+busyTimeout)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite db: %w", err)
+	}
+	if strings.HasPrefix(path, ":memory:") {
+		// Each connection to :memory: is its own empty database, so an
+		// in-memory store (tests) must keep to one connection.
+		db.SetMaxOpenConns(1)
 	}
 	// The backfill must only run on the Open that creates review_books, so
 	// detect its absence before initReviewBooks creates it.
