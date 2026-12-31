@@ -65,4 +65,6 @@ export interface ReviewItem {
 export interface RemovePreview {
   deletes: string[]
   alsoDeletes: string[]
+  // plan goes back with the confirmation, so only what was shown is deleted.
+  plan: string
 }

@@ -34,16 +34,18 @@ type fakeService struct {
 	gotASINs    []string
 	gotDecision state.Decision
 
-	preview   app.RemovePreview
-	removeErr error
-	removed   string
+	preview     app.RemovePreview
+	removeErr   error
+	removed     string
+	removedPlan string
 }
 
 func (f *fakeService) PreviewRemove(_ context.Context, asin string) (app.RemovePreview, error) {
 	return f.preview, f.removeErr
 }
-func (f *fakeService) Remove(_ context.Context, asin string) error {
+func (f *fakeService) Remove(_ context.Context, asin, plan string) error {
 	f.removed = asin
+	f.removedPlan = plan
 	return f.removeErr
 }
 

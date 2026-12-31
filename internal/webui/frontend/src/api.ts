@@ -125,6 +125,6 @@ export function previewRemove(asin: string): Promise<RemovePreview> {
   return fetchJSON(`/api/review/${encodeURIComponent(asin)}/remove`)
 }
 
-export async function removeFromHardcover(asin: string): Promise<void> {
-  await send('POST', `/api/review/${encodeURIComponent(asin)}/remove`)
+export async function removeFromHardcover(asin: string, plan: string): Promise<void> {
+  await send('POST', `/api/review/${encodeURIComponent(asin)}/remove`, { plan })
 }

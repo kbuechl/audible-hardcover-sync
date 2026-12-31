@@ -41,7 +41,7 @@ type Service interface {
 	// list should hide (Not wanted, or held under the current mode).
 	HiddenFromMatches(asins []string) (map[string]bool, error)
 	PreviewRemove(ctx context.Context, asin string) (app.RemovePreview, error)
-	Remove(ctx context.Context, asin string) error
+	Remove(ctx context.Context, asin, plan string) error
 }
 
 // WithService adds the setup, sync and notification endpoints, and makes
