@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -93,9 +94,12 @@ func parseRateLimitPolicy(header string) []rateLimitPolicy {
 // limiter paces requests using what Hardcover reports in its RateLimit
 // and RateLimit-Policy response headers, so a Supporter token's larger
 // burst and daily quota are used automatically. When a response carries
-// no headers, it falls back to a fixed gap between requests.
+// no headers, it falls back to a fixed gap between requests. It is safe
+// for concurrent use.
 type limiter struct {
 	fallbackGap time.Duration
+
+	mu sync.Mutex // guards the fields below
 
 	nextAllowed    time.Time
 	dailyResetAt   time.Time // non-zero while the daily quota is exhausted
@@ -109,6 +113,8 @@ func newLimiter(fallbackGap time.Duration) *limiter {
 
 // observe updates pacing from a response's headers, received at now.
 func (l *limiter) observe(h http.Header, now time.Time) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	for _, p := range parseRateLimitPolicy(h.Get("RateLimit-Policy")) {
 		if p.Name == dailyEntryName {
 			continue
@@ -149,7 +155,7 @@ func (l *limiter) observe(h http.Header, now time.Time) {
 }
 
 // fallbackGapIfNoPolicy covers an empty bucket reported without a policy
-// header, where the refill rate is unknown.
+// header, where the refill rate is unknown. The caller holds l.mu.
 func (l *limiter) fallbackGapIfNoPolicy() time.Duration {
 	if l.refillInterval > 0 {
 		return 0
@@ -159,11 +165,15 @@ func (l *limiter) fallbackGapIfNoPolicy() time.Duration {
 
 // wait returns how long to sleep at now before the next request.
 func (l *limiter) wait(now time.Time) time.Duration {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	return max(l.nextAllowed.Sub(now), 0)
 }
 
 // dailyErr returns ErrDailyQuotaExhausted while the daily quota is used up.
 func (l *limiter) dailyErr(now time.Time) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	if l.dailyResetAt.IsZero() || !now.Before(l.dailyResetAt) {
 		return nil
 	}

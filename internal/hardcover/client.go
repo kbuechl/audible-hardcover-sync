@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/hashicorp/go-retryablehttp"
@@ -40,9 +41,8 @@ var ErrSearchUnavailable = errors.New("hardcover search unavailable")
 // succeeds when the limiter trips.
 const fallbackRequestGap = 1100 * time.Millisecond
 
-// Client is not safe for concurrent use by multiple goroutines. In
-// particular, userIDCached lazily populates the userID field with no
-// synchronization, so sharing a single *Client across goroutines can race.
+// Client is safe for concurrent use: the sync and the web UI share one.
+// The limiter and the cached user id guard their own state.
 type Client struct {
 	token      string
 	endpoint   string
@@ -50,6 +50,7 @@ type Client struct {
 
 	limiter *limiter
 
+	userMu sync.Mutex
 	userID int64 // resolved lazily via Me(), cached for UpsertUserBook
 }
 
@@ -230,14 +231,21 @@ func (c *Client) Me(ctx context.Context) (userID int64, username string, err err
 }
 
 func (c *Client) userIDCached(ctx context.Context) (int64, error) {
-	if c.userID != 0 {
-		return c.userID, nil
+	c.userMu.Lock()
+	id := c.userID
+	c.userMu.Unlock()
+	if id != 0 {
+		return id, nil
 	}
+	// Not held across the request: two first callers may both ask, which
+	// is harmless, and nobody waits on another's network call.
 	id, _, err := c.Me(ctx)
 	if err != nil {
 		return 0, err
 	}
+	c.userMu.Lock()
 	c.userID = id
+	c.userMu.Unlock()
 	return id, nil
 }
 
