@@ -47,6 +47,11 @@ type LibraryItem struct {
 	// Shared is true when the book was shared into the household library
 	// (Audible origin_type "Sharing") rather than purchased by this account.
 	Shared bool
+	// KidsShared is true when the account has shared the book with one of
+	// its Audible kids profiles. Such books never sync: they are the
+	// children's listening, not the account holder's. See kidsShared for
+	// how it is detected.
+	KidsShared bool
 }
 
 // originTypeSharing is the Audible origin_type of a book shared into the
@@ -57,7 +62,7 @@ const originTypeSharing = "Sharing"
 // rather than merges, so the defaults must be repeated here explicitly).
 var responseGroups = slices.Concat(audiblesdk.DefaultResponseGroups, []string{
 	"listening_status", "percent_complete", "is_finished", "provided_review",
-	"origin_asin",
+	"origin_asin", "profile_sharing",
 })
 
 type Client struct {
@@ -159,7 +164,33 @@ func toLibraryItem(b audiblesdk.Book) LibraryItem {
 		CoverURL:        cmp.Or(b.ProductImages.Image500, b.ProductImages.Image1024),
 		RuntimeSeconds:  b.RuntimeMinutes * 60,
 		Shared:          b.OriginType == originTypeSharing,
+		KidsShared:      kidsShared(b),
 	}
+}
+
+// kidsShared reports whether b is shared with a kids profile: its
+// undocumented "profile_sharing" group lists a CHILD profile. Read off a
+// real library with tools/probe-sharing on 2026-12-31: 57 of 236 books
+// listed one, including every book the account holder named as shared,
+// and they confirmed about 57 were shared. Every other book had an empty
+// list.
+func kidsShared(b audiblesdk.Book) bool {
+	if b.ProfileSharing == nil {
+		return false
+	}
+	for _, e := range b.ProfileSharing.PromotableFor {
+		if strings.EqualFold(e.EntitySubType, "CHILD") {
+			return true
+		}
+	}
+	return false
+}
+
+// GetRaw is a read-only GET of an Audible API path, returning the raw
+// body. It is for development tools that look at fields this project
+// doesn't model.
+func (c *Client) GetRaw(ctx context.Context, path string) ([]byte, error) {
+	return c.sdk.GetRaw(ctx, path)
 }
 
 // parseAudibleTimestamp parses an ISO 8601 timestamp from Audible's API

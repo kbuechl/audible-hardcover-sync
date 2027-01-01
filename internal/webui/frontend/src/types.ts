@@ -45,6 +45,8 @@ export interface Preferences {
   syncMode: 'all' | 'skip_shared' | 'confirm_shared' | 'confirm_all'
   reviewNotify: 'after_sync' | 'daily' | 'weekly' | 'off'
   finishedNotify: 'on' | 'off'
+  // askKids: 'on' holds books shared with a kids profile for review.
+  askKids?: 'on' | 'off'
 }
 
 export type ReviewFilter = 'waiting' | 'synced' | 'not_wanted'
@@ -56,6 +58,8 @@ export interface ReviewItem {
   author: string
   coverUrl?: string
   shared: boolean
+  // kidsShared: shared with a kids profile on Audible.
+  kidsShared?: boolean
   status: string
   percentComplete: number
   decision: ReviewDecision

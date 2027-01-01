@@ -39,6 +39,7 @@ type reviewBookDTO struct {
 	Author          string  `json:"author"`
 	CoverURL        string  `json:"coverUrl,omitempty"`
 	Shared          bool    `json:"shared"`
+	KidsShared      bool    `json:"kidsShared,omitempty"`
 	Status          string  `json:"status"`
 	PercentComplete float64 `json:"percentComplete"`
 	Decision        string  `json:"decision"`
@@ -62,7 +63,7 @@ func (s *Server) handleReviewList(w http.ResponseWriter, r *http.Request) {
 	for _, it := range items {
 		dtos = append(dtos, reviewBookDTO{
 			ASIN: it.ASIN, Title: it.Title, Author: it.Author, CoverURL: it.CoverURL,
-			Shared: it.Shared, Status: string(it.Status), PercentComplete: it.PercentComplete,
+			Shared: it.Shared, KidsShared: it.KidsShared, Status: string(it.Status), PercentComplete: it.PercentComplete,
 			Decision: string(it.Decision), CanRemove: it.CanRemove,
 		})
 	}

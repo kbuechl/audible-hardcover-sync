@@ -34,6 +34,8 @@ type Preferences struct {
 	SyncMode        string `json:"syncMode"`
 	ReviewNotify    string `json:"reviewNotify"`
 	FinishedNotify  string `json:"finishedNotify"`
+	// AskKids is "on" to hold books shared with a kids profile for review.
+	AskKids string `json:"askKids"`
 }
 
 // FinishedBook is a book waiting for its "You finished ..." message.

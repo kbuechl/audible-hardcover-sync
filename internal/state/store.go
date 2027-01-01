@@ -152,6 +152,12 @@ func Open(path string) (*Store, error) {
 			return nil, err
 		}
 	}
+	// review_books exists only now on a new database, so its columns are
+	// added after initReviewBooks.
+	if err := addColumn(db, "review_books", "kids_shared", `INTEGER NOT NULL DEFAULT 0`); err != nil {
+		db.Close()
+		return nil, err
+	}
 	return &Store{db: db}, nil
 }
 

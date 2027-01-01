@@ -26,6 +26,7 @@ func TestReviewEndpoints(t *testing.T) {
 	}{
 		{"waiting filter", svc(), "GET", "/api/review?filter=waiting", "", 200, `"asin":"A1","title":"Dune","author":"Frank","coverUrl":"c","shared":true,"status":"in_progress","percentComplete":40,"decision":"","canRemove":true`},
 		{"synced filter", svc(), "GET", "/api/review?filter=synced", "", 200, `"asin":"A1"`},
+		{"kids profile book", &fakeService{reviewItems: []app.ReviewItem{{ASIN: "K1", KidsShared: true}}}, "GET", "/api/review?filter=synced", "", 200, `"kidsShared":true`},
 		{"not_wanted filter", svc(), "GET", "/api/review?filter=not_wanted", "", 200, `"asin":"A1"`},
 		{"empty list is []", &fakeService{}, "GET", "/api/review?filter=waiting", "", 200, `[]`},
 		{"bad filter", svc(), "GET", "/api/review?filter=x", "", 400, `filter must be`},

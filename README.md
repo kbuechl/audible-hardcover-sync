@@ -32,8 +32,9 @@
 - **Matches it can't make alone wait for you.** The web UI suggests the
   likeliest Hardcover book; confirm it in one tap, on desktop or phone.
 - **Choose which books sync.** On a shared Audible account, other
-  people's books don't have to land on your shelves. Sync everything, skip
-  shared books, or review them first on the Review page.
+  people's books don't have to land on your shelves. Tick which books wait
+  for you on the Review page: shared books, books you shared with a kids
+  profile, or every book.
 - **Undo a sync.** Remove from Hardcover deletes what the sync added for a
   book, and marks the book Not wanted so it stays gone.
 - **Notifications** to Discord, Slack, ntfy, Telegram, email and
@@ -113,7 +114,7 @@ another device on your network, change `127.0.0.1:8080:8080` in
 > allows about 60 requests a minute, and the tool paces itself to that.
 > Afterwards, check **Matches** for books it couldn't place, and add a
 > **Notifications** service to hear about new ones. Sharing an Audible
-> account? Pick **Which books to sync** under Preferences before the first
+> account? Tick **Ask me before syncing** under Preferences before the first
 > sync (see [Review](#review)).
 
 <p align="center">
@@ -243,21 +244,21 @@ folder.
 
 Your own books sync automatically, but books shared into your Audible
 account (which may have been listened to by someone else in the household)
-wait for your review out of the box. Choose what happens under **Setup →
-Preferences → Which books to sync**:
+wait for your review out of the box. Under **Setup → Preferences → Ask me
+before syncing**, tick the books that should wait on the Review page:
 
-| Mode | Your own books | Shared books |
-|---|---|---|
-| Sync everything | sync | sync |
-| Skip shared books | sync | left out, no messages |
-| Confirm shared books (default) | sync | wait on the Review page |
-| Confirm every book | wait on the Review page | wait on the Review page |
+- **Books shared from another Audible account** (ticked by default).
+  Audible marks books shared from another account, but not whose they are,
+  so this means any book shared into yours.
+- **Books shared with a kids profile**: books you shared with a child's
+  Audible kids profile, usually their listening rather than yours. They
+  show a Kids profile badge.
+- **Every new book**, which includes the shared ones.
 
-Audible marks books shared from another account, but not whose they are,
-so "shared" means any book shared into yours. Upgrading switches to
-**Confirm shared books**: only new shared books wait. Changing the mode
-only affects books you haven't decided on: books already synced keep
-syncing and nothing is removed from Hardcover.
+Everything not ticked syncs. An older **Skip shared books** choice is kept
+until you tick a box that replaces it. Changing a box only affects books you
+haven't decided on: books already synced keep syncing and nothing is
+removed from Hardcover.
 
 The **Review** page has three lists: **Waiting**, **Synced** and **Not
 wanted**, with title search and select-all for bulk choices.

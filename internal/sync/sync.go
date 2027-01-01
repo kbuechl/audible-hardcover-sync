@@ -72,6 +72,9 @@ type Deps struct {
 	// SyncMode decides which undecided books sync (ModeAll and friends);
 	// empty behaves as ModeAll.
 	SyncMode string
+	// AskKids holds undecided books shared with a kids profile for the
+	// user's review, whatever SyncMode says.
+	AskKids bool
 	// FinishedNotify queues a message for each book the sync marks finished
 	// on Hardcover; NotifyFinished sends it.
 	FinishedNotify bool
@@ -81,6 +84,9 @@ type Deps struct {
 	// before start dates existed).
 	StartDate *time.Time
 }
+
+// Policy is the review policy the sync gates with.
+func (d Deps) Policy() Policy { return Policy{Mode: d.SyncMode, AskKids: d.AskKids} }
 
 // Result summarizes the outcome of a sync pass.
 type Result struct {
@@ -93,6 +99,10 @@ type Result struct {
 	Held      int // activity the sync couldn't place, left for a person
 	Baseline  int // first seen with activity before the start date
 	Deferred  int // changed, but its listening date couldn't be looked up: retried next sync
+
+	// KidsShared counts the waiting books shared with a kids profile
+	// (included in Waiting).
+	KidsShared int
 }
 
 // Run performs one sync pass: for each Audible library item, it computes
@@ -173,9 +183,12 @@ func Run(ctx context.Context, d Deps) (Result, error) {
 			result.Errored++ // decision unknown: no Hardcover writes
 			continue
 		}
-		if !allowed(d.SyncMode, item, rb) {
-			if Held(d.SyncMode, item.Shared, decisionOf(rb)) {
+		if !allowed(d.Policy(), item, rb) {
+			if d.Policy().holds(item.Shared, item.KidsShared, decisionOf(rb)) {
 				result.Waiting++
+				if item.KidsShared {
+					result.KidsShared++
+				}
 			} else {
 				result.Skipped++
 			}

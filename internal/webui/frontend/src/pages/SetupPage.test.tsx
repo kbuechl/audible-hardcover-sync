@@ -57,11 +57,10 @@ describe('SetupPage', () => {
     expect(screen.getByRole('button', { name: /sync now/i })).toBeDisabled()
   })
 
-  it('offers the sync mode choice while setup is unfinished', async () => {
+  it('offers the ask boxes while setup is unfinished', async () => {
     render(<SetupPage status={base} onChanged={vi.fn()} />)
-    expect(await screen.findByLabelText('Confirm shared books')).toBeChecked()
-    expect(screen.getByLabelText('Skip shared books')).toBeInTheDocument()
-    expect(screen.getByLabelText('Confirm shared books')).toBeInTheDocument()
-    expect(screen.getByLabelText('Confirm every book')).toBeInTheDocument()
+    expect(await screen.findByLabelText('Books shared from another Audible account')).toBeChecked()
+    expect(screen.getByLabelText('Books shared with a kids profile')).not.toBeChecked()
+    expect(screen.getByLabelText('Every new book')).toBeInTheDocument()
   })
 })

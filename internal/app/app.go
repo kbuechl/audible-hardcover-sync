@@ -117,20 +117,20 @@ func (a *App) Sync(ctx context.Context) (state.SyncReport, error) {
 	a.notifyFinished(ctx, deps)
 	slog.Info("sync complete", "synced", result.Synced, "unchanged", result.Unchanged,
 		"unmatched", result.Unmatched, "errored", result.Errored,
-		"waiting", result.Waiting, "skipped", result.Skipped)
+		"waiting", result.Waiting, "skipped", result.Skipped, "kids_profile", result.KidsShared)
 	return report, nil
 }
 
 // notifyWaiting tells the user about books newly waiting for review. A
 // failure is logged, never returned: the sync itself succeeded. It counts
-// under deps.SyncMode, the mode the sync gated with, not a mode saved since.
+// under deps.Policy(), the policy the sync gated with, not one saved since.
 func (a *App) notifyWaiting(ctx context.Context, deps syncpkg.Deps) {
 	prefs, err := a.Preferences()
 	if err != nil {
 		slog.Error("read preferences for review message", "error", err)
 		return
 	}
-	if err := syncpkg.NotifyWaiting(ctx, a.store, deps.Notifier, deps.SyncMode, prefs.ReviewNotify, time.Now()); err != nil {
+	if err := syncpkg.NotifyWaiting(ctx, a.store, deps.Notifier, deps.Policy(), prefs.ReviewNotify, time.Now()); err != nil {
 		slog.Error("notify books waiting for review", "error", err)
 	}
 }
@@ -180,6 +180,7 @@ func (a *App) syncDeps() (syncpkg.Deps, error) {
 		Notifier:        notify.New(urls, prefs.PublicURL),
 		MatchConfidence: matchConfidences[prefs.MatchConfidence],
 		SyncMode:        prefs.SyncMode,
+		AskKids:         prefs.AskKids == askKidsOn,
 		FinishedNotify:  prefs.FinishedNotify == finishedNotifyOn,
 	}, nil
 }

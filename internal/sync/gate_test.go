@@ -25,16 +25,16 @@ func TestAllowed(t *testing.T) {
 	for mode, want := range undecided {
 		for i, shared := range []bool{false, true} {
 			item := audible.LibraryItem{ASIN: "A", Shared: shared}
-			if got := allowed(mode, item, nil); got != want[i] {
+			if got := allowed(Policy{Mode: mode}, item, nil); got != want[i] {
 				t.Errorf("allowed(%s, shared=%v, no row) = %v, want %v", mode, shared, got, want[i])
 			}
-			if got := allowed(mode, item, &state.ReviewBook{Decision: state.DecisionNone}); got != want[i] {
+			if got := allowed(Policy{Mode: mode}, item, &state.ReviewBook{Decision: state.DecisionNone}); got != want[i] {
 				t.Errorf("allowed(%s, shared=%v, none) = %v, want %v", mode, shared, got, want[i])
 			}
-			if !allowed(mode, item, &state.ReviewBook{Decision: state.DecisionSync}) {
+			if !allowed(Policy{Mode: mode}, item, &state.ReviewBook{Decision: state.DecisionSync}) {
 				t.Errorf("allowed(%s, shared=%v, sync) = false, want true", mode, shared)
 			}
-			if allowed(mode, item, &state.ReviewBook{Decision: state.DecisionNotWanted}) {
+			if allowed(Policy{Mode: mode}, item, &state.ReviewBook{Decision: state.DecisionNotWanted}) {
 				t.Errorf("allowed(%s, shared=%v, not_wanted) = true, want false", mode, shared)
 			}
 		}
