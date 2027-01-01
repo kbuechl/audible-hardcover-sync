@@ -25,16 +25,16 @@ func TestAllowed(t *testing.T) {
 	for mode, want := range undecided {
 		for i, shared := range []bool{false, true} {
 			item := audible.LibraryItem{ASIN: "A", Shared: shared}
-			if got := allowed(mode, item, nil); got != want[i] {
+			if got := allowed(Policy{Mode: mode}, item, nil); got != want[i] {
 				t.Errorf("allowed(%s, shared=%v, no row) = %v, want %v", mode, shared, got, want[i])
 			}
-			if got := allowed(mode, item, &state.ReviewBook{Decision: state.DecisionNone}); got != want[i] {
+			if got := allowed(Policy{Mode: mode}, item, &state.ReviewBook{Decision: state.DecisionNone}); got != want[i] {
 				t.Errorf("allowed(%s, shared=%v, none) = %v, want %v", mode, shared, got, want[i])
 			}
-			if !allowed(mode, item, &state.ReviewBook{Decision: state.DecisionSync}) {
+			if !allowed(Policy{Mode: mode}, item, &state.ReviewBook{Decision: state.DecisionSync}) {
 				t.Errorf("allowed(%s, shared=%v, sync) = false, want true", mode, shared)
 			}
-			if allowed(mode, item, &state.ReviewBook{Decision: state.DecisionNotWanted}) {
+			if allowed(Policy{Mode: mode}, item, &state.ReviewBook{Decision: state.DecisionNotWanted}) {
 				t.Errorf("allowed(%s, shared=%v, not_wanted) = true, want false", mode, shared)
 			}
 		}
@@ -221,11 +221,12 @@ func TestRun_RecordsActions(t *testing.T) {
 	fh.existingReads = map[int64][]int64{60: {600}}
 	fh.insertRead = true
 	store := newTestStore(t)
+	seedReset(t, store, "REL", 999, "2026-10-01T00:00:00Z")
 	items := []audible.LibraryItem{
 		{ASIN: "INS", PercentComplete: 30, RuntimeSeconds: 3600, Rating: intPtr(4)},
 		{ASIN: "PRO", PercentComplete: 20, RuntimeSeconds: 3600},
 		{ASIN: "PRO2", PercentComplete: 20, RuntimeSeconds: 3600},
-		{ASIN: "REL", PercentComplete: 5, RuntimeSeconds: 3600, FinishedAt: ptrTime("2026-10-01T00:00:00Z")},
+		{ASIN: "REL", PercentComplete: 15, RuntimeSeconds: 3600, FinishedAt: ptrTime("2026-10-01T00:00:00Z")},
 	}
 	runMode(t, "all", items, fh, store, &fakeNotifier{})
 
@@ -254,7 +255,8 @@ func TestRun_AdoptedReadNotRecorded(t *testing.T) {
 	fh.userBooks[999] = hardcover.UserBook{ID: 70, StatusID: hardcover.StatusRead, LastReadDate: ptrTime("2025-01-01T00:00:00Z")}
 	fh.reads[8000] = &fakeRead{userBookID: 70, startedAt: *ptrTime("2026-10-02T00:00:00Z")}
 	store := newTestStore(t)
-	items := []audible.LibraryItem{{ASIN: "REL", PercentComplete: 5, RuntimeSeconds: 3600, FinishedAt: ptrTime("2026-10-01T00:00:00Z")}}
+	seedReset(t, store, "REL", 999, "2026-10-01T00:00:00Z")
+	items := []audible.LibraryItem{{ASIN: "REL", PercentComplete: 15, RuntimeSeconds: 3600, FinishedAt: ptrTime("2026-10-01T00:00:00Z")}}
 	runMode(t, "all", items, fh, store, &fakeNotifier{})
 	if acts, _ := store.Actions("REL"); len(acts) != 0 {
 		t.Errorf("actions = %+v, want none for an adopted read", acts)
@@ -425,5 +427,17 @@ func TestRun_ReviewStoreErrorSkipsBook(t *testing.T) {
 	}
 	if len(fh.inserted) != 0 || len(fh.progress) != 0 {
 		t.Errorf("wrote to Hardcover: inserted %v progress %v", fh.inserted, fh.progress)
+	}
+}
+
+// seedReset stores asin as a finished book seen back near the beginning on
+// resetAt, so a sync that sees it past 10% opens a re-listen read.
+func seedReset(t *testing.T, store *state.Store, asin string, bookID int64, resetAt string) {
+	t.Helper()
+	if err := store.Upsert(state.BookState{ASIN: asin, Status: state.StatusInProgress, PercentComplete: 5, HardcoverBookID: &bookID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RecordEvidence(asin, state.Evidence{CompletedAt: ptrTime("2025-01-01T00:00:00Z"), ResetSeenAt: ptrTime(resetAt)}, false); err != nil {
+		t.Fatal(err)
 	}
 }

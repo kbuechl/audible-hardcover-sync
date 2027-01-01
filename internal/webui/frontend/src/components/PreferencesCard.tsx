@@ -21,11 +21,29 @@ const confidences: { value: Preferences['matchConfidence']; label: string; hint:
   { value: 'loose', label: 'Loose', hint: 'Matches more on its own, with a higher chance of a wrong book.' },
 ]
 
-const syncModes: { value: Preferences['syncMode']; label: string; hint: string }[] = [
-  { value: 'all', label: 'Sync everything', hint: 'Every book you start on Audible goes to Hardcover.' },
-  { value: 'skip_shared', label: 'Skip shared books', hint: 'Books shared from another Audible account are left out.' },
-  { value: 'confirm_shared', label: 'Confirm shared books', hint: 'Shared books wait on the Review page until you choose.' },
-  { value: 'confirm_all', label: 'Confirm every book', hint: 'Every new book waits on the Review page until you choose.' },
+type AskKey = 'every' | 'shared' | 'kids'
+
+// asks turns the saved settings into the "Ask me first" tick boxes.
+function asks(p: Preferences): Record<AskKey, boolean> {
+  return {
+    every: p.syncMode === 'confirm_all',
+    shared: p.syncMode === 'confirm_all' || p.syncMode === 'confirm_shared',
+    kids: p.askKids === 'on',
+  }
+}
+
+// syncModeFor is the sync mode the "every" and "shared" boxes stand for.
+// An older "skip shared books" choice stays until one of them is ticked.
+function syncModeFor(every: boolean, shared: boolean, prev: Preferences['syncMode']): Preferences['syncMode'] {
+  if (every) return 'confirm_all'
+  if (shared) return 'confirm_shared'
+  return prev === 'skip_shared' ? 'skip_shared' : 'all'
+}
+
+const askBoxes: { key: AskKey; label: string }[] = [
+  { key: 'shared', label: 'Books shared from another Audible account' },
+  { key: 'kids', label: 'Books shared with a kids profile' },
+  { key: 'every', label: 'Every new book' },
 ]
 
 export default function PreferencesCard() {
@@ -111,29 +129,36 @@ export default function PreferencesCard() {
         </fieldset>
 
         <fieldset className="flex flex-col gap-2">
-          <legend className="text-sm font-semibold mb-1.5">Which books to sync</legend>
-          {syncModes.map((m) => (
-            <div key={m.value} className="flex items-start gap-2.5">
-              <input
-                type="radio"
-                id={`syncMode-${m.value}`}
-                name="syncMode"
-                value={m.value}
-                checked={prefs.syncMode === m.value}
-                onChange={() => update({ syncMode: m.value })}
-                aria-describedby={`syncMode-${m.value}-hint`}
-                className="mt-1 accent-pine"
-              />
-              <div className="flex flex-col">
-                <label htmlFor={`syncMode-${m.value}`} className="text-sm cursor-pointer">
-                  {m.label}
-                </label>
-                <span id={`syncMode-${m.value}-hint`} className="text-xs text-muted">
-                  {m.hint}
-                </span>
-              </div>
-            </div>
-          ))}
+          <legend className="text-sm font-semibold mb-1.5">Ask me before syncing</legend>
+          <p className="text-xs text-muted -mt-1">Ticked books wait on the Review page until you choose. Everything else syncs.</p>
+          {askBoxes.map((b) => {
+            const a = asks(prefs)
+            const disabled = b.key === 'shared' && a.every
+            const toggle = (checked: boolean) => {
+              if (b.key === 'kids') {
+                update({ askKids: checked ? 'on' : 'off' })
+                return
+              }
+              const every = b.key === 'every' ? checked : a.every
+              const shared = b.key === 'shared' ? checked : a.shared
+              update({ syncMode: syncModeFor(every, shared, prefs.syncMode) })
+            }
+            return (
+              <label key={b.key} className="flex items-start gap-2.5 text-sm cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={a[b.key]}
+                  disabled={disabled}
+                  onChange={(e) => toggle(e.target.checked)}
+                  className="mt-1 accent-pine"
+                />
+                {b.label}
+              </label>
+            )
+          })}
+          {prefs.syncMode === 'skip_shared' && (
+            <p className="text-xs text-muted">Books shared from another Audible account are skipped now. Tick the box to have them wait for you instead.</p>
+          )}
         </fieldset>
 
         <label className="flex flex-col gap-1.5">

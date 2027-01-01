@@ -1,6 +1,7 @@
 package audible
 
 import (
+	"encoding/json"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -197,6 +198,55 @@ func TestToLibraryItem_UnratedIsNil(t *testing.T) {
 		item := toLibraryItem(audiblesdk.Book{ProvidedReview: &audiblesdk.ProvidedReview{Ratings: &audiblesdk.ReviewRatings{OverallRating: &rating}}})
 		if (item.Rating != nil) != want {
 			t.Errorf("rating %d: got %v, want set %v", rating, item.Rating, want)
+		}
+	}
+}
+
+func TestToLibraryItem_KidsShared(t *testing.T) {
+	// Shaped like the library items seen live on 2026-12-31.
+	tests := []struct {
+		name string
+		json string
+		want bool
+	}{
+		{"child profile", `{"asin":"B000000001","profile_sharing":{"promotable_for":[{"entityType":"PERSON","entitySubType":"CHILD"}]}}`, true},
+		{"empty list", `{"asin":"B000000002","profile_sharing":{"promotable_for":[]}}`, false},
+		{"group missing", `{"asin":"B000000003"}`, false},
+		{"adult profile", `{"asin":"B000000004","profile_sharing":{"promotable_for":[{"entityType":"PERSON","entitySubType":"ADULT"}]}}`, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var b audiblesdk.Book
+			if err := json.Unmarshal([]byte(tt.json), &b); err != nil {
+				t.Fatal(err)
+			}
+			if got := toLibraryItem(b).KidsShared; got != tt.want {
+				t.Errorf("KidsShared = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestResponseGroupsIncludeProfileSharing(t *testing.T) {
+	if !slices.Contains(responseGroups, "profile_sharing") {
+		t.Errorf("responseGroups missing %q; got %v", "profile_sharing", responseGroups)
+	}
+}
+
+func TestToLibraryItem_SharedFromJSON(t *testing.T) {
+	// Book.UnmarshalJSON once dropped origin_type, so Shared was never set
+	// for a real library.
+	for raw, want := range map[string]bool{
+		`{"asin":"B000000001","origin_type":"Sharing"}`:  true,
+		`{"asin":"B000000002","origin_type":"Purchase"}`: false,
+		`{"asin":"B000000003"}`:                          false,
+	} {
+		var b audiblesdk.Book
+		if err := json.Unmarshal([]byte(raw), &b); err != nil {
+			t.Fatal(err)
+		}
+		if got := toLibraryItem(b).Shared; got != want {
+			t.Errorf("%s: Shared = %v, want %v", raw, got, want)
 		}
 	}
 }

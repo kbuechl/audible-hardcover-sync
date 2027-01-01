@@ -19,7 +19,7 @@ const (
 // then marks them told so each book is messaged about once ever. daily and
 // weekly stay quiet until that long after the last message. A send error
 // leaves the books unnotified so the next sync retries.
-func NotifyWaiting(ctx context.Context, store *state.Store, n Notifier, mode, freq string, now time.Time) error {
+func NotifyWaiting(ctx context.Context, store *state.Store, n Notifier, policy Policy, freq string, now time.Time) error {
 	// With nowhere to send, keep the books unnotified so they are messaged
 	// once the user adds a notification target.
 	if !n.Configured() {
@@ -49,7 +49,7 @@ func NotifyWaiting(ctx context.Context, store *state.Store, n Notifier, mode, fr
 	}
 	var asins []string
 	for _, b := range books {
-		if Held(mode, b.Shared, b.Decision) {
+		if policy.Waiting(b) {
 			asins = append(asins, b.ASIN)
 		}
 	}

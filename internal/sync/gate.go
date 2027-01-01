@@ -28,9 +28,33 @@ func Held(mode string, shared bool, d state.Decision) bool {
 	return mode == ModeConfirmAll || (mode == ModeConfirmShared && shared)
 }
 
+// Policy is which undecided books wait for the user's review: Mode (the
+// "Which books sync?" choice) and, separately, books shared with a kids
+// profile when AskKids is set.
+type Policy struct {
+	Mode    string
+	AskKids bool
+}
+
+// holds reports whether an undecided book with these flags waits.
+func (p Policy) holds(shared, kids bool, d state.Decision) bool {
+	if d != state.DecisionNone {
+		return false
+	}
+	return Held(p.Mode, shared, d) || (p.AskKids && kids)
+}
+
+// Waiting reports whether b waits for the user's review. It is the one
+// definition of "waiting" used by the sync, the review notification, the
+// Review filter, Matches and /api/status.
+func (p Policy) Waiting(b state.ReviewBook) bool {
+	return p.holds(b.Shared, b.KidsShared, b.Decision)
+}
+
 // allowed reports whether the sync may write item to Hardcover. A per-book
-// decision always beats the mode.
-func allowed(mode string, item audible.LibraryItem, rb *state.ReviewBook) bool {
+// decision always beats the policy.
+func allowed(p Policy, item audible.LibraryItem, rb *state.ReviewBook) bool {
+	mode := p.Mode
 	d := decisionOf(rb)
 	switch d {
 	case state.DecisionSync:
@@ -38,7 +62,7 @@ func allowed(mode string, item audible.LibraryItem, rb *state.ReviewBook) bool {
 	case state.DecisionNotWanted:
 		return false
 	}
-	if Held(mode, item.Shared, d) {
+	if p.holds(item.Shared, item.KidsShared, d) {
 		return false
 	}
 	return !(mode == ModeSkipShared && item.Shared)
@@ -65,7 +89,7 @@ type reviewStore interface {
 func seeReviewBook(store reviewStore, item audible.LibraryItem, status state.Status) (rb *state.ReviewBook, ok bool) {
 	err := store.SeeReviewBook(state.ReviewBook{
 		ASIN: item.ASIN, Title: item.Title, Author: item.Author, CoverURL: item.CoverURL,
-		Shared: item.Shared, Status: status, PercentComplete: item.PercentComplete,
+		Shared: item.Shared, KidsShared: item.KidsShared, Status: status, PercentComplete: item.PercentComplete,
 	})
 	if err != nil {
 		slog.Error("record review book", "asin", item.ASIN, "error", err)

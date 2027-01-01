@@ -46,7 +46,7 @@ func TestNotifyWaiting(t *testing.T) {
 		store, n := newTestStore(t), &reviewNotifier{}
 		seedWaiting(t, store, "A1", "A2", "A3", "A4")
 		for i := 0; i < 2; i++ {
-			if err := NotifyWaiting(ctx, store, n, ModeConfirmAll, "after_sync", now); err != nil {
+			if err := NotifyWaiting(ctx, store, n, Policy{Mode: ModeConfirmAll}, "after_sync", now); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -58,7 +58,7 @@ func TestNotifyWaiting(t *testing.T) {
 	t.Run("off never sends", func(t *testing.T) {
 		store, n := newTestStore(t), &reviewNotifier{}
 		seedWaiting(t, store, "A1")
-		if err := NotifyWaiting(ctx, store, n, ModeConfirmAll, "off", now); err != nil || len(n.counts) != 0 {
+		if err := NotifyWaiting(ctx, store, n, Policy{Mode: ModeConfirmAll}, "off", now); err != nil || len(n.counts) != 0 {
 			t.Errorf("err=%v counts=%v", err, n.counts)
 		}
 	})
@@ -69,10 +69,10 @@ func TestNotifyWaiting(t *testing.T) {
 		if err := store.SetReviewNotifiedAt(now.Add(-23 * time.Hour)); err != nil {
 			t.Fatal(err)
 		}
-		if err := NotifyWaiting(ctx, store, n, ModeConfirmAll, "daily", now); err != nil || len(n.counts) != 0 {
+		if err := NotifyWaiting(ctx, store, n, Policy{Mode: ModeConfirmAll}, "daily", now); err != nil || len(n.counts) != 0 {
 			t.Errorf("err=%v counts=%v", err, n.counts)
 		}
-		if err := NotifyWaiting(ctx, store, n, ModeConfirmAll, "daily", now.Add(2*time.Hour)); err != nil || len(n.counts) != 1 {
+		if err := NotifyWaiting(ctx, store, n, Policy{Mode: ModeConfirmAll}, "daily", now.Add(2*time.Hour)); err != nil || len(n.counts) != 1 {
 			t.Errorf("after 24h: err=%v counts=%v", err, n.counts)
 		}
 	})
@@ -81,18 +81,18 @@ func TestNotifyWaiting(t *testing.T) {
 		store, n := newTestStore(t), &reviewNotifier{}
 		seedWaiting(t, store, "A1", "A2")
 		first := now.Add(-14 * 24 * time.Hour)
-		if err := NotifyWaiting(ctx, store, n, ModeConfirmAll, "weekly", first); err != nil {
+		if err := NotifyWaiting(ctx, store, n, Policy{Mode: ModeConfirmAll}, "weekly", first); err != nil {
 			t.Fatal(err)
 		}
 		seedWaiting(t, store, "B1", "B2", "B3")
 		// Inside 168h of the last message: nothing sent, books stay unnotified.
-		if err := NotifyWaiting(ctx, store, n, ModeConfirmAll, "weekly", first.Add(167*time.Hour)); err != nil {
+		if err := NotifyWaiting(ctx, store, n, Policy{Mode: ModeConfirmAll}, "weekly", first.Add(167*time.Hour)); err != nil {
 			t.Fatal(err)
 		}
 		if left, _ := store.UnnotifiedWaiting(); len(n.counts) != 1 || len(left) != 3 {
 			t.Fatalf("inside window: counts=%v unnotified=%d", n.counts, len(left))
 		}
-		if err := NotifyWaiting(ctx, store, n, ModeConfirmAll, "weekly", first.Add(168*time.Hour)); err != nil {
+		if err := NotifyWaiting(ctx, store, n, Policy{Mode: ModeConfirmAll}, "weekly", first.Add(168*time.Hour)); err != nil {
 			t.Fatal(err)
 		}
 		if len(n.counts) != 2 || n.counts[1] != 3 {
@@ -103,7 +103,7 @@ func TestNotifyWaiting(t *testing.T) {
 	t.Run("unconfigured marks nothing, then configured sends all", func(t *testing.T) {
 		store, n := newTestStore(t), &reviewNotifier{unconfigured: true}
 		seedWaiting(t, store, "A1", "A2")
-		if err := NotifyWaiting(ctx, store, n, ModeConfirmAll, "after_sync", now); err != nil {
+		if err := NotifyWaiting(ctx, store, n, Policy{Mode: ModeConfirmAll}, "after_sync", now); err != nil {
 			t.Fatal(err)
 		}
 		if left, _ := store.UnnotifiedWaiting(); len(left) != 2 {
@@ -113,7 +113,7 @@ func TestNotifyWaiting(t *testing.T) {
 			t.Fatalf("ReviewNotifiedAt = %v, want zero", at)
 		}
 		n.unconfigured = false
-		if err := NotifyWaiting(ctx, store, n, ModeConfirmAll, "after_sync", now); err != nil {
+		if err := NotifyWaiting(ctx, store, n, Policy{Mode: ModeConfirmAll}, "after_sync", now); err != nil {
 			t.Fatal(err)
 		}
 		if len(n.counts) != 1 || n.counts[0] != 2 {
@@ -124,7 +124,7 @@ func TestNotifyWaiting(t *testing.T) {
 	t.Run("send error leaves books unnotified", func(t *testing.T) {
 		store, n := newTestStore(t), &reviewNotifier{err: errors.New("boom")}
 		seedWaiting(t, store, "A1")
-		if err := NotifyWaiting(ctx, store, n, ModeConfirmAll, "after_sync", now); err == nil {
+		if err := NotifyWaiting(ctx, store, n, Policy{Mode: ModeConfirmAll}, "after_sync", now); err == nil {
 			t.Fatal("want error")
 		}
 		got, _ := store.UnnotifiedWaiting()
@@ -145,7 +145,7 @@ func TestNotifyWaiting(t *testing.T) {
 		if err := store.SeeReviewBook(state.ReviewBook{ASIN: "S1", Shared: true}); err != nil {
 			t.Fatal(err)
 		}
-		if err := NotifyWaiting(ctx, store, n, ModeConfirmShared, "after_sync", now); err != nil {
+		if err := NotifyWaiting(ctx, store, n, Policy{Mode: ModeConfirmShared}, "after_sync", now); err != nil {
 			t.Fatal(err)
 		}
 		if len(n.counts) != 1 || n.counts[0] != 1 {

@@ -32,6 +32,9 @@ export default function ReviewRow({ item, selected, onToggle, children }: Review
           {item.shared && (
             <span className="uppercase tracking-wide border border-line rounded-full px-2 py-0.5">Shared</span>
           )}
+          {item.kidsShared && (
+            <span className="uppercase tracking-wide border border-line rounded-full px-2 py-0.5">Kids profile</span>
+          )}
         </p>
         <div className="flex flex-wrap gap-2 mt-2">{children}</div>
       </div>

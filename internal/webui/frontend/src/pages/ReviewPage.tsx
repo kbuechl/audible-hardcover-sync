@@ -118,7 +118,7 @@ export default function ReviewPage({ onChanged = () => {} }: ReviewPageProps) {
 
   const confirmRemove = async () => {
     if (removing === null) return
-    await removeFromHardcover(removing.item.asin)
+    await removeFromHardcover(removing.item.asin, removing.preview.plan)
     setToast(`Removed “${removing.item.title}” from Hardcover.`)
     setRemoving(null)
     reload()

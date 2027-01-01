@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/kbuechl/audible-hardcover-sync/internal/state"
+	syncpkg "github.com/kbuechl/audible-hardcover-sync/internal/sync"
 )
 
 // SyncIntervals are the choices offered in the web UI.
@@ -31,6 +32,20 @@ var SyncModes = []string{"all", "skip_shared", "confirm_shared", "confirm_all"}
 var ReviewNotifyOptions = []string{"after_sync", "daily", "weekly", "off"}
 
 const finishedNotifyOn = "on"
+
+// Ask about books shared with a kids profile: "on" holds them for review.
+const (
+	askKidsOn      = "on"
+	defaultAskKids = "off"
+)
+
+// AskKidsOptions are the choices for books shared with a kids profile.
+var AskKidsOptions = []string{askKidsOn, "off"}
+
+// policyOf is the review policy p sets.
+func policyOf(p state.Preferences) syncpkg.Policy {
+	return syncpkg.Policy{Mode: p.SyncMode, AskKids: p.AskKids == askKidsOn}
+}
 
 // FinishedNotifyOptions are the choices for the "You finished ..." message.
 var FinishedNotifyOptions = []string{finishedNotifyOn, "off"}
@@ -59,6 +74,9 @@ func (a *App) Preferences() (state.Preferences, error) {
 	if !slices.Contains(FinishedNotifyOptions, p.FinishedNotify) {
 		p.FinishedNotify = defaultFinishedNotify
 	}
+	if !slices.Contains(AskKidsOptions, p.AskKids) {
+		p.AskKids = defaultAskKids
+	}
 	return p, nil
 }
 
@@ -73,7 +91,13 @@ func (a *App) SavePreferences(p state.Preferences) error {
 		return fmt.Errorf("match confidence must be strict, medium or loose, not %q", p.MatchConfidence)
 	}
 	// Empty means the default, so older clients that omit these still work.
-	syncMode, reviewNotify, finishedNotify := p.SyncMode, p.ReviewNotify, p.FinishedNotify
+	syncMode, reviewNotify, finishedNotify, askKids := p.SyncMode, p.ReviewNotify, p.FinishedNotify, p.AskKids
+	if askKids == "" {
+		askKids = defaultAskKids
+	}
+	if !slices.Contains(AskKidsOptions, askKids) {
+		return fmt.Errorf("kids profile setting %q isn't one of the offered choices", p.AskKids)
+	}
 	if syncMode == "" {
 		syncMode = defaultSyncMode
 	}
@@ -99,6 +123,7 @@ func (a *App) SavePreferences(p state.Preferences) error {
 	saved := state.Preferences{
 		SyncInterval: d.String(), MatchConfidence: p.MatchConfidence, PublicURL: publicURL,
 		SyncMode: syncMode, ReviewNotify: reviewNotify, FinishedNotify: finishedNotify,
+		AskKids: askKids,
 	}
 	if err := a.store.SetPreferences(saved); err != nil {
 		return err

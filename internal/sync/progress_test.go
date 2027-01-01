@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/kbuechl/audible-hardcover-sync/internal/audible"
 	"github.com/kbuechl/audible-hardcover-sync/internal/hardcover"
@@ -108,11 +109,15 @@ func TestRelisten_PrintEditionProgress(t *testing.T) {
 	fh, store := newRelistenFixture(t, existing, nil)
 	fh.audioEdition[777] = 42
 	sync := func(pct float64) *fakeRead {
-		runOnce(t, &fakeAudible{items: []audible.LibraryItem{relistenItem(pct, false, restart)}}, fh, store)
+		fa := &fakeAudible{items: []audible.LibraryItem{relistenItem(pct, false, restart)}, lastListened: map[string]time.Time{"A1": *restart}}
+		runDated(t, fa, fh, store)
 		return fh.reads[9001]
 	}
-	if r := sync(2); r == nil || r.progressPages != 8 || r.progressSeconds != 0 {
-		t.Fatalf("started read = %+v, want 8 pages", r)
+	if r := sync(2); r != nil {
+		t.Fatalf("read opened at 2%% = %+v, want none until the restart passes 10%%", r)
+	}
+	if r := sync(12); r == nil || r.progressPages != 48 || r.progressSeconds != 0 {
+		t.Fatalf("started read = %+v, want 48 pages", r)
 	}
 	if r := sync(50); r.progressPages != 200 {
 		t.Errorf("continued read = %+v, want 200 pages", r)
@@ -137,6 +142,8 @@ func TestRun_PromoteSwitchesToAudioEdition(t *testing.T) {
 	finished := audible.LibraryItem{ASIN: "A1", IsFinished: true, PercentComplete: 100, FinishedAt: ptrTime("2026-10-01T00:00:00Z")}
 	finishedCR := printBook
 	finishedCR.StatusID = hardcover.StatusCurrentlyReading
+	// An open read started before the finish, so the finish closes it.
+	finishedCR.OpenReads = []hardcover.Read{{ID: 450, StartedAt: ptrTime("2026-09-01T00:00:00Z")}}
 
 	tests := []struct {
 		name        string

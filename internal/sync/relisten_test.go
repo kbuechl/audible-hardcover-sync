@@ -32,6 +32,34 @@ func runOnce(t *testing.T, fa *fakeAudible, fh *fakeHardcover, store *state.Stor
 	return res
 }
 
+// runDated runs a sync with an Audible client that can date books.
+func runDated(t *testing.T, fa *fakeAudible, fh *fakeHardcover, store *state.Store) Result {
+	t.Helper()
+	res, err := Run(context.Background(), Deps{Audible: datedAudible{fa}, Hardcover: fh, Store: store, Notifier: &fakeNotifier{}})
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	return res
+}
+
+// restarted is a finished book listened to again from the beginning: two
+// syncs, one seeing the reset at 2% and one seeing it pass 10%, which opens
+// the re-listen read. It returns the read's id.
+func restarted(t *testing.T, fh *fakeHardcover, store *state.Store, restart *time.Time) int64 {
+	t.Helper()
+	for _, pct := range []float64{2, 12} {
+		fa := &fakeAudible{items: []audible.LibraryItem{relistenItem(pct, false, restart)}, lastListened: map[string]time.Time{"A1": *restart}}
+		runDated(t, fa, fh, store)
+	}
+	if len(fh.reads) != 1 {
+		t.Fatalf("reads after the restart = %d, want 1", len(fh.reads))
+	}
+	for id := range fh.reads {
+		return id
+	}
+	return 0
+}
+
 func newRelistenFixture(t *testing.T, existing hardcover.UserBook, prior *state.BookState) (*fakeHardcover, *state.Store) {
 	t.Helper()
 	fh := newFakeHardcover()
@@ -57,13 +85,17 @@ func TestRelisten_StartTriggers(t *testing.T) {
 		prior     *state.BookState
 		wantReads int
 	}{
-		{"restart after Audible finish, fresh state", relistenItem(2, false, restart), readBook("2026-06-27"), nil, 1},
+		// A restart alone opens nothing: it needs a recorded reset, dated
+		// after the last completion, and then progress past 10%.
+		{"restart after Audible finish, fresh state", relistenItem(2, false, restart), readBook("2026-06-27"), nil, 0},
 		{"restart after Audible finish, known book", relistenItem(2, false, restart),
-			readBook("2026-06-27"), &state.BookState{ASIN: "A1", Status: state.StatusFinished, PercentComplete: 100, HardcoverBookID: int64Ptr(777)}, 1},
+			readBook("2026-06-27"), &state.BookState{ASIN: "A1", Status: state.StatusFinished, PercentComplete: 100, HardcoverBookID: int64Ptr(777)}, 0},
 		{"jump back mid-book after sleeping past the end", relistenItem(60, false, restart), readBook("2026-06-27"), nil, 0},
 		{"Audible timestamp older than Hardcover finish", relistenItem(2, false, ptrTime("2026-01-01T00:00:00Z")), readBook("2026-06-27"), nil, 0},
 		{"tail replay near the end stays finished", relistenItem(99.5, false, restart), readBook("2026-06-27"), nil, 0},
-		{"first listen after print read: percent went up", relistenItem(15, false, nil), readBook("2026-06-27"), baseline, 1},
+		// Without a recorded start from the beginning, progress alone is
+		// held for a person, never a new read.
+		{"first listen after print read: percent went up, no start seen", relistenItem(15, false, nil), readBook("2026-06-27"), baseline, 0},
 		{"finished on Kobo, Audible not moving", relistenItem(10, false, nil), readBook("2026-06-27"), baseline, 0},
 		{"no baseline yet on fresh state", relistenItem(15, false, nil), readBook("2026-06-27"), nil, 0},
 		{"currently reading on Hardcover is never a re-listen", relistenItem(2, false, restart),
@@ -86,19 +118,25 @@ func TestRelisten_StartTriggers(t *testing.T) {
 func TestRelisten_FullCycleAddsExactlyOneRead(t *testing.T) {
 	restart := ptrTime("2026-10-18T05:29:00Z")
 	fh, store := newRelistenFixture(t, readBook("2026-06-27"), nil)
-	fa := &fakeAudible{items: []audible.LibraryItem{relistenItem(2, false, restart)}}
+	fa := &fakeAudible{items: []audible.LibraryItem{relistenItem(2, false, restart)}, lastListened: map[string]time.Time{"A1": *restart}}
 
-	runOnce(t, fa, fh, store)
-	runOnce(t, fa, fh, store) // same state again: no second read
+	runDated(t, fa, fh, store)
+	runDated(t, fa, fh, store) // same state again: still waiting for 10%
+	if len(fh.reads) != 0 {
+		t.Fatalf("reads at 2%% = %d, want 0", len(fh.reads))
+	}
+	fa.items = []audible.LibraryItem{relistenItem(12, false, restart)}
+	runDated(t, fa, fh, store)
+	runDated(t, fa, fh, store)
 	if len(fh.reads) != 1 {
-		t.Fatalf("reads after two syncs = %d, want 1", len(fh.reads))
+		t.Fatalf("reads after passing 10%% twice = %d, want 1", len(fh.reads))
 	}
 	var readID int64
 	for id := range fh.reads {
 		readID = id
 	}
 	if got := fh.reads[readID].startedAt; !got.Equal(*restart) {
-		t.Errorf("startedAt = %v, want restart time %v", got, *restart)
+		t.Errorf("startedAt = %v, want the day of the reset %v", got, *restart)
 	}
 
 	fa.items = []audible.LibraryItem{relistenItem(50, false, restart)}
@@ -135,12 +173,12 @@ func TestRelisten_FullCycleAddsExactlyOneRead(t *testing.T) {
 func TestRelisten_LostStateAdoptsOpenRead(t *testing.T) {
 	restart := ptrTime("2026-10-18T05:29:00Z")
 	fh, store := newRelistenFixture(t, readBook("2026-06-27"), nil)
-	fa := &fakeAudible{items: []audible.LibraryItem{relistenItem(2, false, restart)}}
-	runOnce(t, fa, fh, store)
+	restarted(t, fh, store, restart)
 
 	// Local state wiped (reset or lost response): Hardcover still has the read.
 	store2 := newTestStore(t)
-	runOnce(t, fa, fh, store2)
+	fa := &fakeAudible{items: []audible.LibraryItem{relistenItem(14, false, restart)}, lastListened: map[string]time.Time{"A1": *restart}}
+	runDated(t, fa, fh, store2)
 	if len(fh.reads) != 1 {
 		t.Errorf("reads = %d, want 1 (open read adopted, not duplicated)", len(fh.reads))
 	}
@@ -169,21 +207,17 @@ func TestIsTailReplay(t *testing.T) {
 func TestRelisten_ReadClosedElsewhereIsDropped(t *testing.T) {
 	restart := ptrTime("2026-10-18T05:29:00Z")
 	fh, store := newRelistenFixture(t, readBook("2026-06-27"), nil)
-	fa := &fakeAudible{items: []audible.LibraryItem{relistenItem(2, false, restart)}}
-	runOnce(t, fa, fh, store)
+	readID := restarted(t, fh, store, restart)
+	fa := &fakeAudible{}
 
 	// CWA finishes the shared open read from an e-reader.
-	var readID int64
-	for id := range fh.reads {
-		readID = id
-	}
 	kobo := time.Date(2026, 10, 25, 0, 0, 0, 0, time.UTC)
 	fh.reads[readID].finishedAt = &kobo
 	fh.userBooks[777] = readBook("2026-10-25")
 
 	fa.items = []audible.LibraryItem{relistenItem(40, false, restart)}
 	runOnce(t, fa, fh, store)
-	if got := fh.reads[readID]; got.progressSeconds != 720 || !got.finishedAt.Equal(kobo) {
+	if got := fh.reads[readID]; got.progressSeconds != 4320 || !got.finishedAt.Equal(kobo) {
 		t.Errorf("read closed elsewhere was changed: %+v", got)
 	}
 	if len(fh.reads) != 1 {
@@ -219,12 +253,8 @@ func TestRun_FinishedWithoutDateClearsHardcoverDate(t *testing.T) {
 func TestRelisten_NotWantedGetsNoWrites(t *testing.T) {
 	restart := ptrTime("2026-10-18T05:29:00Z")
 	fh, store := newRelistenFixture(t, readBook("2026-06-27"), nil)
-	fa := &fakeAudible{items: []audible.LibraryItem{relistenItem(2, false, restart)}}
-	runOnce(t, fa, fh, store) // opens the re-listen read
-	var readID int64
-	for id := range fh.reads {
-		readID = id
-	}
+	readID := restarted(t, fh, store, restart) // opens the re-listen read
+	fa := &fakeAudible{}
 	if err := store.SetDecision([]string{"A1"}, state.DecisionNotWanted); err != nil {
 		t.Fatal(err)
 	}
@@ -234,8 +264,8 @@ func TestRelisten_NotWantedGetsNoWrites(t *testing.T) {
 	if res.Skipped != 1 {
 		t.Errorf("Result = %+v, want Skipped 1", res)
 	}
-	if got := fh.reads[readID].progressSeconds; got != 720 {
-		t.Errorf("progress = %d, want unchanged 720", got)
+	if got := fh.reads[readID].progressSeconds; got != 4320 {
+		t.Errorf("progress = %d, want unchanged 4320", got)
 	}
 	fa.items = []audible.LibraryItem{relistenItem(100, true, ptrTime("2026-11-02T20:00:00Z"))}
 	runOnce(t, fa, fh, store)

@@ -24,6 +24,7 @@ var ErrUnknownASIN = errors.New("unknown ASIN")
 type ReviewBook struct {
 	ASIN, Title, Author, CoverURL string
 	Shared                        bool // borrowed/shared title, not owned
+	KidsShared                    bool // shared with a kids profile: never syncs
 	Status                        Status
 	PercentComplete               float64
 	Decision                      Decision
@@ -44,10 +45,11 @@ CREATE TABLE IF NOT EXISTS review_books (
     percent_complete REAL NOT NULL DEFAULT 0,
     decision TEXT NOT NULL DEFAULT '',
     notified INTEGER NOT NULL DEFAULT 0,
-    first_seen TEXT NOT NULL
+    first_seen TEXT NOT NULL,
+    kids_shared INTEGER NOT NULL DEFAULT 0
 );`
 
-const reviewColumns = `asin, title, author, cover_url, shared, status, percent_complete, decision, notified, first_seen`
+const reviewColumns = `asin, title, author, cover_url, shared, status, percent_complete, decision, notified, first_seen, kids_shared`
 
 // tableExists reports whether the named table is already in the database.
 func tableExists(db *sql.DB, name string) (bool, error) {
@@ -93,13 +95,14 @@ func initReviewBooks(db *sql.DB, backfill func(*sql.Tx) error) error {
 
 func scanReviewBook(scanner func(dest ...any) error) (ReviewBook, error) {
 	var b ReviewBook
-	var shared, notified int
+	var shared, notified, kidsShared int
 	var firstSeen string
 	if err := scanner(&b.ASIN, &b.Title, &b.Author, &b.CoverURL, &shared, &b.Status,
-		&b.PercentComplete, &b.Decision, &notified, &firstSeen); err != nil {
+		&b.PercentComplete, &b.Decision, &notified, &firstSeen, &kidsShared); err != nil {
 		return b, err
 	}
 	b.Shared = shared != 0
+	b.KidsShared = kidsShared != 0
 	b.Notified = notified != 0
 	var err error
 	b.FirstSeen, err = time.Parse(time.RFC3339, firstSeen)
@@ -114,17 +117,18 @@ func scanReviewBook(scanner func(dest ...any) error) (ReviewBook, error) {
 func (s *Store) SeeReviewBook(b ReviewBook) error {
 	_, err := s.db.Exec(`
 		INSERT INTO review_books
-			(asin, title, author, cover_url, shared, status, percent_complete, first_seen)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+			(asin, title, author, cover_url, shared, status, percent_complete, first_seen, kids_shared)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(asin) DO UPDATE SET
 			title = excluded.title,
 			author = excluded.author,
 			cover_url = excluded.cover_url,
 			shared = excluded.shared,
 			status = excluded.status,
-			percent_complete = excluded.percent_complete`,
+			percent_complete = excluded.percent_complete,
+			kids_shared = excluded.kids_shared`,
 		b.ASIN, b.Title, b.Author, b.CoverURL, boolToInt(b.Shared), b.Status, b.PercentComplete,
-		time.Now().Format(time.RFC3339))
+		time.Now().Format(time.RFC3339), boolToInt(b.KidsShared))
 	if err != nil {
 		return fmt.Errorf("see review book %q: %w", b.ASIN, err)
 	}

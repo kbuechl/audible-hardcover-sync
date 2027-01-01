@@ -15,6 +15,11 @@ type Config struct {
 	// CredentialsKey encrypts the Audible credentials file when set.
 	CredentialsKey string
 	WebUIPort      string
+	// StartDate, from SYNC_START_DATE (YYYY-MM-DD), sets the first-sync
+	// start date: activity before it is recorded but not written to
+	// Hardcover. Empty keeps the saved one (new installs save their
+	// install day).
+	StartDate string
 }
 
 func Load() (Config, error) {
@@ -32,6 +37,7 @@ func Load() (Config, error) {
 		CredentialsPath:    credentialsPath,
 		CredentialsKey:     os.Getenv("CREDENTIALS_KEY"),
 		WebUIPort:          webUIPort,
+		StartDate:          os.Getenv("SYNC_START_DATE"),
 	}, nil
 }
 

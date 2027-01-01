@@ -3,6 +3,7 @@ package hardcover
 import (
 	"context"
 	"fmt"
+	"time"
 )
 
 // EditionLength is how long an edition is on Hardcover; 0 means unknown.
@@ -24,7 +25,9 @@ type ReadProgress struct {
 type Read struct {
 	ID       int64
 	Finished bool // has a finish date
-	Progress ReadProgress
+	// StartedAt is the read's start day, nil when Hardcover has none.
+	StartedAt *time.Time
+	Progress  ReadProgress
 	// Length is that of the read's own edition, or of the entry's edition
 	// when the read has none.
 	Length EditionLength
@@ -159,11 +162,12 @@ func (c *Client) listReads(ctx context.Context, userBookID int64) ([]Read, Editi
 }
 
 // readFields selects what readJSON decodes.
-const readFields = `id finished_at progress progress_seconds progress_pages edition { audio_seconds pages }`
+const readFields = `id started_at finished_at progress progress_seconds progress_pages edition { audio_seconds pages }`
 
 // readJSON is a read as Hardcover returns it.
 type readJSON struct {
 	ID              int64        `json:"id"`
+	StartedAt       *string      `json:"started_at"`
 	FinishedAt      *string      `json:"finished_at"`
 	Progress        *float64     `json:"progress"`
 	ProgressSeconds *int         `json:"progress_seconds"`
@@ -183,6 +187,11 @@ func toReads(in []readJSON, entryLength EditionLength) []Read {
 		}
 		if r.Progress != nil {
 			out[i].Progress.Percent = *r.Progress
+		}
+		if r.StartedAt != nil {
+			if t, err := time.Parse(dateLayout, *r.StartedAt); err == nil {
+				out[i].StartedAt = &t
+			}
 		}
 		if r.Edition != nil {
 			out[i].Length = r.Edition.length()

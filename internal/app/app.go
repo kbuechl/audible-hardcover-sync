@@ -117,20 +117,20 @@ func (a *App) Sync(ctx context.Context) (state.SyncReport, error) {
 	a.notifyFinished(ctx, deps)
 	slog.Info("sync complete", "synced", result.Synced, "unchanged", result.Unchanged,
 		"unmatched", result.Unmatched, "errored", result.Errored,
-		"waiting", result.Waiting, "skipped", result.Skipped)
+		"waiting", result.Waiting, "skipped", result.Skipped, "kids_profile", result.KidsShared)
 	return report, nil
 }
 
 // notifyWaiting tells the user about books newly waiting for review. A
 // failure is logged, never returned: the sync itself succeeded. It counts
-// under deps.SyncMode, the mode the sync gated with, not a mode saved since.
+// under deps.Policy(), the policy the sync gated with, not one saved since.
 func (a *App) notifyWaiting(ctx context.Context, deps syncpkg.Deps) {
 	prefs, err := a.Preferences()
 	if err != nil {
 		slog.Error("read preferences for review message", "error", err)
 		return
 	}
-	if err := syncpkg.NotifyWaiting(ctx, a.store, deps.Notifier, deps.SyncMode, prefs.ReviewNotify, time.Now()); err != nil {
+	if err := syncpkg.NotifyWaiting(ctx, a.store, deps.Notifier, deps.Policy(), prefs.ReviewNotify, time.Now()); err != nil {
 		slog.Error("notify books waiting for review", "error", err)
 	}
 }
@@ -168,13 +168,19 @@ func (a *App) syncDeps() (syncpkg.Deps, error) {
 	if err != nil {
 		return syncpkg.Deps{}, err
 	}
+	start, err := a.startDate()
+	if err != nil {
+		return syncpkg.Deps{}, err
+	}
 	return syncpkg.Deps{
+		StartDate:       start,
 		Audible:         audibleClient,
 		Hardcover:       hc,
 		Store:           a.store,
 		Notifier:        notify.New(urls, prefs.PublicURL),
 		MatchConfidence: matchConfidences[prefs.MatchConfidence],
 		SyncMode:        prefs.SyncMode,
+		AskKids:         prefs.AskKids == askKidsOn,
 		FinishedNotify:  prefs.FinishedNotify == finishedNotifyOn,
 	}, nil
 }
@@ -204,4 +210,38 @@ func (a *App) loadAudible() (*audible.Client, error) {
 		return nil, fmt.Errorf("load audible credentials: %w", err)
 	}
 	return c, nil
+}
+
+// startDate is the first-sync start date. SYNC_START_DATE sets it; else
+// the saved one is used; else an install that has never synced saves today,
+// so its first sync writes only new activity. Installs that synced before
+// start dates existed keep syncing everything (nil).
+func (a *App) startDate() (*time.Time, error) {
+	if raw := a.cfg.StartDate; raw != "" {
+		t, err := time.ParseInLocation(time.DateOnly, raw, time.Local)
+		if err != nil {
+			return nil, fmt.Errorf("SYNC_START_DATE %q: want YYYY-MM-DD: %w", raw, err)
+		}
+		if err := a.store.SetStartDate(t); err != nil {
+			return nil, err
+		}
+		return &t, nil
+	}
+	t, ok, err := a.store.StartDate()
+	if err != nil {
+		return nil, err
+	}
+	if ok {
+		return &t, nil
+	}
+	last, err := a.store.LastSync()
+	if err != nil || last != nil {
+		return nil, err
+	}
+	y, m, d := time.Now().Date()
+	t = time.Date(y, m, d, 0, 0, 0, 0, time.Local)
+	if err := a.store.SetStartDate(t); err != nil {
+		return nil, err
+	}
+	return &t, nil
 }

@@ -131,7 +131,7 @@ func TestClient_UpdateUserBookStatus_StatusOnly(t *testing.T) {
 		if obj["status_id"] != float64(StatusCurrentlyReading) || len(obj) != 1 {
 			t.Errorf("update object = %v, want only status_id", obj)
 		}
-		if !strings.Contains(query, "user_book_reads { id finished_at ") {
+		if !strings.Contains(query, "user_book_reads { id started_at finished_at ") {
 			t.Errorf("update query = %q, want the entry's reads selected", query)
 		}
 		return map[string]any{"update_user_book": map[string]any{"id": 200, "error": nil, "user_book": map[string]any{

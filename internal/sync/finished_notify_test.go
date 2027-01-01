@@ -44,7 +44,14 @@ func finishedItem(daysAgo int) audible.LibraryItem {
 
 func TestRun_QueuesFinishedBooks(t *testing.T) {
 	entry := func(statusID int) *hardcover.UserBook {
-		return &hardcover.UserBook{ID: 200, BookID: 777, StatusID: statusID, Slug: "emma"}
+		ub := &hardcover.UserBook{ID: 200, BookID: 777, StatusID: statusID, Slug: "emma"}
+		if statusID == hardcover.StatusCurrentlyReading {
+			// The open read started before the finish, so it is the one
+			// the finish closes.
+			started := finishedNow.AddDate(0, 0, -30)
+			ub.OpenReads = []hardcover.Read{{ID: 450, StartedAt: &started}}
+		}
+		return ub
 	}
 	rated, noSlug := entry(hardcover.StatusCurrentlyReading), entry(hardcover.StatusCurrentlyReading)
 	rated.Rated, noSlug.Slug = true, ""
@@ -68,7 +75,9 @@ func TestRun_QueuesFinishedBooks(t *testing.T) {
 		{name: "moved up from Want to Read", item: finishedItem(1), existing: entry(hardcover.StatusWantToRead), want: true},
 		{name: "moved from Currently Reading", item: finishedItem(1), existing: entry(hardcover.StatusCurrentlyReading), want: true},
 		{name: "re-listen finished", item: finishedItem(1), existing: entry(hardcover.StatusRead), prior: relisten,
-			setup: func(f *fakeHardcover) { f.reads[450] = &fakeRead{userBookID: 200} }, want: true},
+			setup: func(f *fakeHardcover) {
+				f.reads[450] = &fakeRead{userBookID: 200, startedAt: finishedNow.AddDate(0, 0, -30)}
+			}, want: true},
 		{name: "re-listen closed elsewhere", item: finishedItem(1), existing: entry(hardcover.StatusRead), prior: relisten},
 		{name: "already Read", item: finishedItem(1), existing: entry(hardcover.StatusRead)},
 		{name: "Did Not Finish", item: finishedItem(1), existing: entry(hardcover.StatusDidNotFinish)},
@@ -77,7 +86,8 @@ func TestRun_QueuesFinishedBooks(t *testing.T) {
 		{name: "finished 7 days ago", item: finishedItem(7), want: true},
 		{name: "finished 8 days ago", item: finishedItem(8)},
 		{name: "old finish of an in-progress book", item: finishedItem(8), existing: entry(hardcover.StatusCurrentlyReading), prior: inProgress},
-		{name: "no date, was in progress", item: undated, existing: entry(hardcover.StatusCurrentlyReading), prior: inProgress, want: true},
+		// No finish time: which read it closes is unknown, so it is held.
+		{name: "no date, was in progress", item: undated, existing: entry(hardcover.StatusCurrentlyReading), prior: inProgress},
 		{name: "no date, not seen before", item: undated},
 		{name: "rated on Hardcover", item: finishedItem(1), existing: rated},
 		{name: "Audible rating sent with the insert", item: audibleRated},

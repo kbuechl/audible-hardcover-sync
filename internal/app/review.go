@@ -2,6 +2,9 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -12,7 +15,6 @@ import (
 	"github.com/kbuechl/audible-hardcover-sync/internal/hardcover"
 
 	"github.com/kbuechl/audible-hardcover-sync/internal/state"
-	syncpkg "github.com/kbuechl/audible-hardcover-sync/internal/sync"
 )
 
 // Review list filters.
@@ -28,6 +30,7 @@ type ReviewItem struct {
 	Title, Author   string
 	CoverURL        string
 	Shared          bool
+	KidsShared      bool
 	Status          state.Status
 	PercentComplete float64
 	Decision        state.Decision
@@ -64,7 +67,7 @@ func (a *App) ReviewBooks(filter, q string) ([]ReviewItem, error) {
 		}
 		items = append(items, ReviewItem{
 			ASIN: b.ASIN, Title: b.Title, Author: b.Author, CoverURL: b.CoverURL,
-			Shared: b.Shared, Status: b.Status, PercentComplete: b.PercentComplete,
+			Shared: b.Shared, KidsShared: b.KidsShared, Status: b.Status, PercentComplete: b.PercentComplete,
 			Decision: b.Decision, CanRemove: can,
 		})
 	}
@@ -83,7 +86,7 @@ func (a *App) waitingBooks() ([]state.ReviewBook, error) {
 	}
 	var out []state.ReviewBook
 	for _, b := range undecided {
-		if syncpkg.Held(p.SyncMode, b.Shared, b.Decision) {
+		if policyOf(p).Waiting(b) {
 			out = append(out, b)
 		}
 	}
@@ -116,11 +119,11 @@ func (a *App) HiddenFromMatches(asins []string) (map[string]bool, error) {
 			return nil, err
 		}
 		// A book with no row is undecided and not shared.
-		shared, d := false, state.DecisionNone
+		b := state.ReviewBook{ASIN: asin}
 		if rb != nil {
-			shared, d = rb.Shared, rb.Decision
+			b = *rb
 		}
-		if d == state.DecisionNotWanted || syncpkg.Held(p.SyncMode, shared, d) {
+		if b.Decision == state.DecisionNotWanted || policyOf(p).Waiting(b) {
 			hidden[asin] = true
 		}
 	}
@@ -157,6 +160,9 @@ func (a *App) remover() (hardcoverRemover, error) {
 type RemovePreview struct {
 	Deletes     []string
 	AlsoDeletes []string
+	// Plan identifies exactly what this preview would delete. Remove takes
+	// it back and refuses when the plan has changed since.
+	Plan string
 }
 
 // actionsFor returns the logged writes for asin, or ErrNothingToRemove.
@@ -171,7 +177,12 @@ func (a *App) actionsFor(asin string) ([]state.SyncAction, error) {
 	return acts, nil
 }
 
-// PreviewRemove describes what Remove(asin) would delete.
+// ErrPlanChanged means what Remove would delete is not the plan the caller
+// was shown, or no plan was given: the plan must be previewed again.
+var ErrPlanChanged = errors.New("what Remove would delete has changed since it was shown: open Remove again to check it")
+
+// PreviewRemove describes what Remove(asin) would delete. Its Plan is what
+// Remove must be given to delete it.
 func (a *App) PreviewRemove(ctx context.Context, asin string) (RemovePreview, error) {
 	acts, err := a.actionsFor(asin)
 	if err != nil {
@@ -181,6 +192,37 @@ func (a *App) PreviewRemove(ctx context.Context, asin string) (RemovePreview, er
 	if err != nil {
 		return RemovePreview{}, err
 	}
+	p, _, err := previewRemove(ctx, hc, acts)
+	return p, err
+}
+
+// planFingerprint identifies a Remove plan: the logged writes it undoes
+// (with their entry and read ids), the Hardcover entry as it stands (rating,
+// review, notes, edition, read ids) and what the user is told it deletes.
+// A replacement read with the same summary changes it.
+func planFingerprint(acts []state.SyncAction, d *hardcover.UserBookDetails, p RemovePreview) string {
+	b, _ := json.Marshal(struct {
+		Acts        []state.SyncAction
+		Entry       *hardcover.UserBookDetails
+		Deletes     []string
+		AlsoDeletes []string
+	}{acts, d, p.Deletes, p.AlsoDeletes})
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+// previewRemove builds the preview of undoing acts, with the entry it read
+// (nil when nothing deletes the entry or it is already gone).
+func previewRemove(ctx context.Context, hc hardcoverRemover, acts []state.SyncAction) (RemovePreview, *hardcover.UserBookDetails, error) {
+	p, d, err := describeRemove(ctx, hc, acts)
+	if err != nil {
+		return RemovePreview{}, nil, err
+	}
+	p.Plan = planFingerprint(acts, d, p)
+	return p, d, nil
+}
+
+func describeRemove(ctx context.Context, hc hardcoverRemover, acts []state.SyncAction) (RemovePreview, *hardcover.UserBookDetails, error) {
 	p := RemovePreview{Deletes: []string{}, AlsoDeletes: []string{}}
 	var insert *state.SyncAction
 	for i := len(acts) - 1; i >= 0; i-- {
@@ -195,16 +237,16 @@ func (a *App) PreviewRemove(ctx context.Context, asin string) (RemovePreview, er
 	}
 	// Only deleting the whole entry takes the user's own data with it.
 	if insert == nil {
-		return p, nil
+		return p, nil, nil
 	}
 	d, err := hc.UserBookDetails(ctx, insert.UserBookID)
 	if err != nil || d == nil {
-		return p, err // nil, nil: the entry is already gone
+		return p, nil, err // nil, nil: the entry is already gone
 	}
 	// The insert is the oldest action, so it is listed last.
 	p.Deletes = append(p.Deletes, "the book from your Hardcover library")
 	p.AlsoDeletes = userData(acts, d)
-	return p, nil
+	return p, d, nil
 }
 
 // userData lists what on the entry d the logged actions did not write.
@@ -249,10 +291,12 @@ func userData(acts []state.SyncAction, d *hardcover.UserBookDetails) []string {
 
 // Remove undoes the sync's logged Hardcover writes for asin, newest first,
 // then forgets them and the book's sync state and marks it Not wanted so
-// the next sync leaves it alone. Rows already gone on Hardcover count as removed. A Hardcover
-// error stops the walk and keeps the log and decision, so Remove can be
-// retried.
-func (a *App) Remove(ctx context.Context, asin string) error {
+// the next sync leaves it alone. It deletes nothing unless plan is the Plan
+// of a preview that still describes what would be deleted (ErrPlanChanged
+// otherwise, including for an empty plan). Rows already
+// gone on Hardcover count as removed. A Hardcover error stops the walk and
+// keeps the log and decision, so Remove can be retried.
+func (a *App) Remove(ctx context.Context, asin, plan string) error {
 	if !a.running.TryLock() {
 		return ErrSyncRunning
 	}
@@ -265,6 +309,15 @@ func (a *App) Remove(ctx context.Context, asin string) error {
 	hc, err := a.remover()
 	if err != nil {
 		return err
+	}
+	// The user may have added a review, or a sync logged another write,
+	// since the preview: check the plan again before deleting anything.
+	p, _, err := previewRemove(ctx, hc, acts)
+	if err != nil {
+		return err
+	}
+	if plan == "" || plan != p.Plan {
+		return ErrPlanChanged
 	}
 	for i := len(acts) - 1; i >= 0; i-- {
 		if err := undo(ctx, hc, acts[i]); err != nil {
